@@ -1,0 +1,6 @@
+{
+  "name": "Libreta Escolar Electrónica",
+  "description": "Sistema web para elaborar, calcular, guardar e imprimir la Libreta Escolar Electrónica de Educación Secundaria Comunitaria Productiva.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
