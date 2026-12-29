@@ -17,6 +17,8 @@ void setPersistence(auth, browserLocalPersistence).catch(() => {
 });
 
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.addScope('email');
+googleProvider.addScope('profile');
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const ADMIN_EMAIL = 'sec.jhon26@gmail.com';
@@ -84,6 +86,7 @@ export function isQuotaExceededError(error: unknown): boolean {
 }
 
 export const QUOTA_UPGRADE_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/firestore/databases/${firebaseConfig.firestoreDatabaseId}/data?openUpgradeDialog=true`;
+export const FIREBASE_AUTH_SETTINGS_URL = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
 
 let connectionCheckStarted = false;
 

@@ -1,7 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Check,
   Cloud,
   CloudOff,
+  Copy,
+  ExternalLink,
   LogOut,
   Trash2,
   UploadCloud,
@@ -9,10 +12,12 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import { FIREBASE_AUTH_SETTINGS_URL } from '../firebase';
 import {
   CloudInviteDoc,
   CloudMemberDoc,
   CloudRole,
+  CloudUnauthorizedReason,
   createTeacherInvite,
   revokeTeacherInvite,
   setMemberActive,
@@ -35,6 +40,8 @@ interface CloudAccessModalProps {
   cloudUid: string | null;
   cloudRole: CloudRole | null;
   cloudError: string | null;
+  unauthorizedDomain: string | null;
+  unauthorizedReason: CloudUnauthorizedReason | null;
   localOnlyCount: number;
   busy: boolean;
   onClose: () => void;
@@ -52,6 +59,8 @@ export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
   cloudUid,
   cloudRole,
   cloudError,
+  unauthorizedDomain,
+  unauthorizedReason,
   localOnlyCount,
   busy,
   onClose,
@@ -65,6 +74,7 @@ export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
   const [newEmail, setNewEmail] = useState('');
   const [newName, setNewName] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [copiedDomain, setCopiedDomain] = useState(false);
 
   const isAdmin = cloudStatus === 'connected' && cloudRole === 'admin';
 
@@ -207,16 +217,32 @@ export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
                   )}
                   {cloudStatus === 'unauthorized' && (
                     <p className="mt-1.5 text-xs text-amber-800">
-                      Pida a Dirección que autorice el correo <strong>{cloudEmail}</strong> en esta ventana desde la cuenta administradora.
+                      {unauthorizedReason === 'missing-email' ? (
+                        <>
+                          Google no compartió el correo electrónico de esta sesión. Pulsa <strong>Cambiar cuenta</strong> y vuelve a elegir tu correo de Google.
+                        </>
+                      ) : unauthorizedReason === 'unverified-email' ? (
+                        <>
+                          El correo <strong>{cloudEmail}</strong> no figura como verificado en Google. Inicia sesión con una cuenta Gmail verificada.
+                        </>
+                      ) : unauthorizedReason === 'inactive' ? (
+                        <>
+                          El acceso de <strong>{cloudEmail}</strong> fue suspendido temporalmente por Dirección.
+                        </>
+                      ) : (
+                        <>
+                          La cuenta <strong>{cloudEmail || 'seleccionada'}</strong> aún no está autorizada. Si eres administrador, cambia a <strong>sec.jhon26@gmail.com</strong>; si eres otro docente, pide que autoricen este correo aquí abajo.
+                        </>
+                      )}
                     </p>
                   )}
-                  {cloudError && (
+                  {cloudError && !unauthorizedDomain && (
                     <p className="mt-1.5 text-xs text-red-700">{cloudError}</p>
                   )}
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {cloudStatus === 'disconnected' || cloudStatus === 'error' ? (
                   <button
                     type="button"
@@ -225,21 +251,100 @@ export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
                     className="inline-flex items-center gap-1.5 rounded-md bg-[#1E3A5F] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#162C49] disabled:opacity-60"
                   >
                     <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{busy ? 'Conectando...' : 'Conectar con Google'}</span>
+                    <span>
+                      {busy
+                        ? 'Conectando...'
+                        : unauthorizedDomain
+                        ? 'Reintentar conexión'
+                        : 'Conectar con Google'}
+                    </span>
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={onDisconnectGoogle}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                  >
-                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Desconectar</span>
-                  </button>
+                  <>
+                    {cloudStatus === 'unauthorized' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={onConnectGoogle}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-[#1E3A5F] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#162C49] disabled:opacity-60"
+                      >
+                        <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Cambiar cuenta</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={onDisconnectGoogle}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                    >
+                      <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Desconectar</span>
+                    </button>
+                  </>
                 )}
               </div>
             </div>
+
+            {unauthorizedDomain && (
+              <div className="mt-4 space-y-3 rounded-md border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-950">
+                <p className="font-semibold">
+                  Autoriza este dominio una sola vez para activar la nube
+                </p>
+                <ol className="list-decimal space-y-1.5 pl-4 leading-relaxed">
+                  <li>
+                    Copia el nombre de este dominio:
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                      <code className="rounded border border-amber-300 bg-white px-2.5 py-1 font-mono text-[11px] text-slate-900">
+                        {unauthorizedDomain}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(unauthorizedDomain);
+                            setCopiedDomain(true);
+                            window.setTimeout(() => setCopiedDomain(false), 2000);
+                          } catch {
+                            onNotify('info', `Copie manualmente: ${unauthorizedDomain}`);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-950 hover:bg-amber-100"
+                      >
+                        {copiedDomain ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-700" aria-hidden="true" />
+                            <span>Copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" aria-hidden="true" />
+                            <span>Copiar dominio</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </li>
+                  <li>
+                    Abre Firebase en la pestaña <strong>Settings → Authorized domains</strong>, pulsa <strong>Add domain</strong> y pégalo:
+                    <div className="mt-1.5">
+                      <a
+                        href={FIREBASE_AUTH_SETTINGS_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-md bg-amber-900 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-amber-800"
+                      >
+                        <span>Abrir Firebase Console</span>
+                        <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                      </a>
+                    </div>
+                  </li>
+                  <li>
+                    Guarda el dominio en Firebase, vuelve aquí y pulsa <strong>Reintentar conexión</strong>.
+                  </li>
+                </ol>
+              </div>
+            )}
 
             {cloudStatus === 'connected' && localOnlyCount > 0 && (
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">

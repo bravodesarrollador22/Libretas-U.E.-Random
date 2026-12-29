@@ -19,6 +19,7 @@ import {
   TeacherSession,
 } from '../types/libreta';
 import { CloudStatus } from './CloudAccessModal';
+import { CloudUnauthorizedReason } from '../services/firestoreService';
 
 interface TeacherPortalProps {
   teacher: TeacherSession;
@@ -28,6 +29,7 @@ interface TeacherPortalProps {
   savedRecords: LibretaRecord[];
   cloudStatus: CloudStatus;
   cloudEmail: string | null;
+  unauthorizedReason?: CloudUnauthorizedReason | null;
   localOnlyCount: number;
   cloudBusy: boolean;
   onSelectSchool: (unidadEducativa: string) => void;
@@ -46,6 +48,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   savedRecords,
   cloudStatus,
   cloudEmail,
+  unauthorizedReason,
   localOnlyCount,
   cloudBusy,
   onSelectSchool,
@@ -113,9 +116,21 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
             ) : cloudStatus === 'checking' ? (
               'Verificando acceso a la base de datos en la nube...'
             ) : cloudStatus === 'unauthorized' ? (
-              <>
-                La cuenta <strong>{cloudEmail}</strong> aún no está autorizada por Dirección para acceder a la nube.
-              </>
+              unauthorizedReason === 'missing-email' ? (
+                'Google no compartió el correo electrónico. Pulsa Administrar nube para volver a conectar.'
+              ) : unauthorizedReason === 'unverified-email' ? (
+                <>
+                  El correo <strong>{cloudEmail}</strong> no figura como verificado en Google.
+                </>
+              ) : unauthorizedReason === 'inactive' ? (
+                <>
+                  La cuenta <strong>{cloudEmail}</strong> está suspendida temporalmente por Dirección.
+                </>
+              ) : (
+                <>
+                  La cuenta <strong>{cloudEmail || 'seleccionada'}</strong> aún no está autorizada por Dirección para acceder a la nube.
+                </>
+              )
             ) : (
               'Conecte su cuenta de Google para guardar y sincronizar sus libretas en todos sus dispositivos.'
             )}

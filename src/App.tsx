@@ -30,6 +30,7 @@ import {
 } from './firebase';
 import {
   CloudRole,
+  CloudUnauthorizedReason,
   deleteLibretaFromCloud,
   ensureCloudMembership,
   saveLibretaToCloud,
@@ -97,9 +98,13 @@ export default function App() {
   );
   const [cloudRecords, setCloudRecords] = useState<LibretaRecord[]>([]);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudEmail, setCloudEmail] = useState<string | null>(null);
   const [cloudStatus, setCloudStatus] = useState<CloudStatus>('disconnected');
   const [cloudRole, setCloudRole] = useState<CloudRole | null>(null);
   const [cloudError, setCloudError] = useState<string | null>(null);
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
+  const [unauthorizedReason, setUnauthorizedReason] =
+    useState<CloudUnauthorizedReason | null>(null);
   const [cloudBusy, setCloudBusy] = useState<boolean>(false);
   const [cloudModalOpen, setCloudModalOpen] = useState<boolean>(false);
 
@@ -160,16 +165,24 @@ export default function App() {
       if (!active) return;
       if (!user) {
         setCloudUser(null);
+        setCloudEmail(null);
         setCloudRole(null);
         setCloudRecords([]);
         setCloudStatus('disconnected');
         setCloudError(null);
+        setUnauthorizedReason(null);
         return;
       }
 
       setCloudUser(user);
+      setCloudEmail(
+        user.email ||
+          user.providerData?.find((p) => Boolean(p.email))?.email ||
+          null
+      );
       setCloudStatus('checking');
       setCloudError(null);
+      setUnauthorizedReason(null);
 
       try {
         const result = await ensureCloudMembership(
@@ -178,17 +191,26 @@ export default function App() {
           user.displayName || user.email || 'DOCENTE'
         );
         if (!active) return;
+        setCloudEmail(
+          result.email ||
+            user.email ||
+            user.providerData?.find((p) => Boolean(p.email))?.email ||
+            null
+        );
         if (!result.authorized) {
           setCloudRole(null);
           setCloudRecords([]);
+          setUnauthorizedReason(result.reason ?? 'not-invited');
           setCloudStatus('unauthorized');
           return;
         }
         setCloudRole(result.role);
+        setUnauthorizedReason(null);
         setCloudStatus('connected');
       } catch (err) {
         if (!active) return;
         setCloudRole(null);
+        setUnauthorizedReason(null);
         setCloudStatus('error');
         setCloudError(
           isQuotaExceededError(err)
@@ -254,6 +276,7 @@ export default function App() {
   const handleConnectGoogle = useCallback(async () => {
     setCloudBusy(true);
     setCloudError(null);
+    setUnauthorizedDomain(null);
     try {
       await signInWithPopup(auth, googleProvider);
       showNotice('success', 'Cuenta de Google conectada. Sincronizando base de datos...');
@@ -265,12 +288,15 @@ export default function App() {
       if (code === 'auth/popup-closed-by-user') {
         showNotice('info', 'Inicio de sesión con Google cancelado.');
       } else if (code === 'auth/unauthorized-domain') {
+        const hostname = window.location.hostname;
+        setUnauthorizedDomain(hostname);
         setCloudError(
-          'Este dominio aún no está autorizado en Firebase Authentication (Authorized domains).'
+          `El dominio ${hostname} necesita agregarse una vez en Firebase Authentication.`
         );
+        setCloudModalOpen(true);
         showNotice(
           'error',
-          'Agrega este dominio en Firebase Console → Authentication → Authorized domains.'
+          `Falta autorizar el dominio ${hostname} en Firebase. Sigue los 3 pasos en la ventana de Nube.`
         );
       } else {
         setCloudError('No se pudo iniciar sesión con Google.');
@@ -899,7 +925,8 @@ export default function App() {
             selectedGestion={school.gestion}
             savedRecords={schoolRecords}
             cloudStatus={cloudStatus}
-            cloudEmail={cloudUser?.email ?? null}
+            cloudEmail={cloudEmail}
+            unauthorizedReason={unauthorizedReason}
             localOnlyCount={localOnlyRecords.length}
             cloudBusy={cloudBusy}
             onSelectSchool={handleSelectSchoolFromPortal}
@@ -1099,10 +1126,12 @@ export default function App() {
         isOpen={cloudModalOpen}
         schoolId={DEFAULT_SCHOOL_ID}
         cloudStatus={cloudStatus}
-        cloudEmail={cloudUser?.email ?? null}
+        cloudEmail={cloudEmail}
         cloudUid={cloudUser?.uid ?? null}
         cloudRole={cloudRole}
         cloudError={cloudError}
+        unauthorizedDomain={unauthorizedDomain}
+        unauthorizedReason={unauthorizedReason}
         localOnlyCount={localOnlyRecords.length}
         busy={cloudBusy}
         onClose={() => setCloudModalOpen(false)}

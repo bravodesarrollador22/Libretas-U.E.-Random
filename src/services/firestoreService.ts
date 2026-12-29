@@ -36,10 +36,63 @@ import {
 
 export type CloudRole = 'admin' | 'teacher';
 
+export type CloudUnauthorizedReason =
+  | 'missing-email'
+  | 'unverified-email'
+  | 'not-invited'
+  | 'inactive';
+
 export interface CloudMembershipResult {
   authorized: boolean;
   role: CloudRole | null;
   schoolId: string;
+  email: string | null;
+  reason?: CloudUnauthorizedReason;
+}
+
+export interface ResolvedIdentity {
+  email: string | null;
+  emailVerified: boolean;
+  displayName: string | null;
+}
+
+export async function resolveFirebaseUserIdentity(
+  user: User
+): Promise<ResolvedIdentity> {
+  let tokenEmail: string | null = null;
+  let tokenEmailVerified = false;
+  let tokenName: string | null = null;
+
+  try {
+    const needsRefresh = !user.email || !user.emailVerified;
+    const tokenResult = await user.getIdTokenResult(needsRefresh);
+    if (typeof tokenResult.claims.email === 'string') {
+      tokenEmail = tokenResult.claims.email;
+    }
+    if (tokenResult.claims.email_verified === true) {
+      tokenEmailVerified = true;
+    }
+    if (typeof tokenResult.claims.name === 'string') {
+      tokenName = tokenResult.claims.name;
+    }
+  } catch {
+    // Fall back to user and providerData fields
+  }
+
+  const providerWithEmail = user.providerData?.find(
+    (p) => typeof p.email === 'string' && p.email.trim() !== ''
+  );
+  const rawEmail =
+    tokenEmail || user.email || providerWithEmail?.email || null;
+  const normalizedEmail = rawEmail ? rawEmail.trim().toLowerCase() : null;
+  const emailVerified = tokenEmailVerified || user.emailVerified === true;
+  const displayName = user.displayName || tokenName || normalizedEmail || null;
+
+  return {
+    email: normalizedEmail,
+    emailVerified,
+    displayName,
+  };
 }
 
 export interface CloudInviteDoc {
@@ -80,9 +133,27 @@ export async function ensureCloudMembership(
   defaultSchool: SchoolInfo,
   displayTeacherName: string
 ): Promise<CloudMembershipResult> {
-  const email = (user.email ?? '').trim().toLowerCase();
-  if (!user.emailVerified || !email) {
-    return { authorized: false, role: null, schoolId: DEFAULT_SCHOOL_ID };
+  const identity = await resolveFirebaseUserIdentity(user);
+  const email = identity.email;
+
+  if (!email) {
+    return {
+      authorized: false,
+      role: null,
+      schoolId: DEFAULT_SCHOOL_ID,
+      email: null,
+      reason: 'missing-email',
+    };
+  }
+
+  if (!identity.emailVerified) {
+    return {
+      authorized: false,
+      role: null,
+      schoolId: DEFAULT_SCHOOL_ID,
+      email,
+      reason: 'unverified-email',
+    };
   }
 
   const schoolId = DEFAULT_SCHOOL_ID;
@@ -90,7 +161,7 @@ export async function ensureCloudMembership(
   const memberPath = `${schoolPath}/members/${user.uid}`;
   const safeName =
     clampString(
-      (displayTeacherName || user.displayName || email).toUpperCase(),
+      (displayTeacherName || identity.displayName || email).toUpperCase(),
       FIELD_LIMITS.fullName
     ) || 'DOCENTE';
 
@@ -138,7 +209,7 @@ export async function ensureCloudMembership(
       handleFirestoreError(error, OperationType.WRITE, memberPath);
     }
 
-    return { authorized: true, role: 'admin', schoolId };
+    return { authorized: true, role: 'admin', schoolId, email };
   }
 
   // Non-admin verified Google user: check existing membership first
@@ -152,9 +223,16 @@ export async function ensureCloudMembership(
           authorized: true,
           role: data.role === 'admin' ? 'admin' : 'teacher',
           schoolId,
+          email,
         };
       }
-      return { authorized: false, role: null, schoolId };
+      return {
+        authorized: false,
+        role: null,
+        schoolId,
+        email,
+        reason: 'inactive',
+      };
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, memberPath);
@@ -166,12 +244,12 @@ export async function ensureCloudMembership(
     const invitesQuery = query(
       collection(db, 'schools', schoolId, 'invites'),
       where('email', '==', email),
-      where('status', '==', 'pending'),
-      limit(5)
+      limit(10)
     );
     const snap = await getDocs(invitesQuery);
-    if (!snap.empty) {
-      const inviteDoc = snap.docs[0];
+    const pendingDoc = snap.docs.find((d) => d.data().status === 'pending');
+    if (pendingDoc) {
+      const inviteDoc = pendingDoc;
       const inviteData = inviteDoc.data();
       const inviteName =
         typeof inviteData.fullName === 'string' && inviteData.fullName.trim()
@@ -196,13 +274,19 @@ export async function ensureCloudMembership(
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
-      return { authorized: true, role: 'teacher', schoolId };
+      return { authorized: true, role: 'teacher', schoolId, email };
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, invitesPath);
   }
 
-  return { authorized: false, role: null, schoolId };
+  return {
+    authorized: false,
+    role: null,
+    schoolId,
+    email,
+    reason: 'not-invited',
+  };
 }
 
 export function subscribeToSchool(
