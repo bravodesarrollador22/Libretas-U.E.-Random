@@ -289,6 +289,39 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAccessRequest(data, schoolId, requestUid) {
+      return data.keys().hasAll([
+          'uid',
+          'schoolId',
+          'email',
+          'fullName',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'schoolId',
+          'email',
+          'fullName',
+          'status',
+          'reviewedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid == requestUid &&
+        isValidId(data.uid) &&
+        data.schoolId == schoolId &&
+        isValidSchoolId(data.schoolId) &&
+        isValidString(data.email, 3, 254) &&
+        data.email == data.email.lower() &&
+        isValidString(data.fullName, 2, 160) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('reviewedByUid' in data) || isValidId(data.reviewedByUid)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // Collection: /admins/{uid} (No client writes)
     // -------------------------------------------------------------------------
@@ -455,6 +488,61 @@ service cloud.firestore {
           );
 
         allow delete: if isVerified() && isValidSchoolId(schoolId) && isValidId(inviteId) && isAdmin();
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /schools/{schoolId}/access_requests/{requestUid} (PII)
+      // -----------------------------------------------------------------------
+      match /access_requests/{requestUid} {
+        allow get: if isVerified() && isValidSchoolId(schoolId) && isValidId(requestUid) && (
+          isAdmin() ||
+          request.auth.uid == requestUid
+        );
+
+        allow list: if isVerified() && (
+          isAdmin() ||
+          existing().uid == request.auth.uid
+        );
+
+        allow create: if isVerified() &&
+          isValidSchoolId(schoolId) &&
+          isValidId(requestUid) &&
+          isValidAccessRequest(incoming(), schoolId, requestUid) &&
+          request.auth.uid == requestUid &&
+          incoming().email == request.auth.token.email.lower() &&
+          incoming().status == 'pending' &&
+          !('reviewedByUid' in incoming()) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/schools/$(schoolId));
+
+        allow update: if isVerified() &&
+          isValidSchoolId(schoolId) &&
+          isValidId(requestUid) &&
+          isValidAccessRequest(incoming(), schoolId, requestUid) &&
+          incoming().uid == existing().uid &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().email == existing().email &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Tier 1: Admin approves, rejects, or reopens a request
+            (
+              isAdmin() &&
+              incoming().status in ['approved', 'rejected', 'pending'] &&
+              incoming().reviewedByUid == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByUid', 'fullName', 'updatedAt'])
+            ) ||
+            // Tier 2: Requester may resubmit ONLY a rejected request back to pending
+            (
+              request.auth.uid == requestUid &&
+              existing().status == 'rejected' &&
+              incoming().status == 'pending' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'fullName', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerified() && isValidSchoolId(schoolId) && isValidId(requestUid) && isAdmin();
       }
 
       // -----------------------------------------------------------------------

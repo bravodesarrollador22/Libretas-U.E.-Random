@@ -14,11 +14,15 @@ import {
 } from 'lucide-react';
 import { FIREBASE_AUTH_SETTINGS_URL } from '../firebase';
 import {
+  approveAccessRequest,
+  CloudAccessRequestDoc,
   CloudInviteDoc,
   CloudMemberDoc,
   CloudRole,
   CloudUnauthorizedReason,
   createTeacherInvite,
+  rejectAccessRequest,
+  removeMemberAccess,
   revokeTeacherInvite,
   setMemberActive,
   subscribeToInvites,
@@ -42,11 +46,14 @@ interface CloudAccessModalProps {
   cloudError: string | null;
   unauthorizedDomain: string | null;
   unauthorizedReason: CloudUnauthorizedReason | null;
+  accessRequests: CloudAccessRequestDoc[];
+  ownRequest: CloudAccessRequestDoc | null;
   localOnlyCount: number;
   busy: boolean;
   onClose: () => void;
   onConnectGoogle: () => void;
   onDisconnectGoogle: () => void;
+  onResubmitRequest: () => void;
   onUploadLocalLibretas: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', text: string) => void;
 }
@@ -61,11 +68,14 @@ export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
   cloudError,
   unauthorizedDomain,
   unauthorizedReason,
+  accessRequests,
+  ownRequest,
   localOnlyCount,
   busy,
   onClose,
   onConnectGoogle,
   onDisconnectGoogle,
+  onResubmitRequest,
   onUploadLocalLibretas,
   onNotify,
 }) => {
@@ -75,6 +85,8 @@ export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
   const [newName, setNewName] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [copiedDomain, setCopiedDomain] = useState(false);
+  const [confirmRemoveUid, setConfirmRemoveUid] = useState<string | null>(null);
+  const [requestBusyUid, setRequestBusyUid] = useState<string | null>(null);
 
   const isAdmin = cloudStatus === 'connected' && cloudRole === 'admin';
 
@@ -148,6 +160,48 @@ export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
     }
   };
 
+  const handleRemoveMember = async (member: CloudMemberDoc) => {
+    if (member.uid === cloudUid) return;
+    try {
+      await removeMemberAccess(schoolId, member.uid);
+      setConfirmRemoveUid(null);
+      onNotify('info', `Acceso eliminado para ${member.email}.`);
+    } catch {
+      onNotify('error', 'No se pudo quitar el acceso del docente.');
+    }
+  };
+
+  const handleApproveRequest = async (req: CloudAccessRequestDoc) => {
+    if (!cloudUid) return;
+    setRequestBusyUid(req.uid);
+    try {
+      await approveAccessRequest(schoolId, req, cloudUid);
+      onNotify(
+        'success',
+        `Solicitud aceptada. ${req.email} ya tiene acceso compartido a las libretas.`
+      );
+    } catch {
+      onNotify('error', 'No se pudo aceptar la solicitud.');
+    } finally {
+      setRequestBusyUid(null);
+    }
+  };
+
+  const handleRejectRequest = async (req: CloudAccessRequestDoc) => {
+    if (!cloudUid) return;
+    setRequestBusyUid(req.uid);
+    try {
+      await rejectAccessRequest(schoolId, req.uid, cloudUid);
+      onNotify('info', `Solicitud rechazada para ${req.email}.`);
+    } catch {
+      onNotify('error', 'No se pudo rechazar la solicitud.');
+    } finally {
+      setRequestBusyUid(null);
+    }
+  };
+
+  const pendingRequests = accessRequests.filter((r) => r.status === 'pending');
+
   return (
     <div
       className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
@@ -200,7 +254,11 @@ export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
                       : cloudStatus === 'checking'
                       ? 'Verificando acceso en la nube...'
                       : cloudStatus === 'unauthorized'
-                      ? 'Cuenta sin autorización'
+                      ? ownRequest?.status === 'pending'
+                        ? 'Solicitud enviada a Dirección'
+                        : ownRequest?.status === 'rejected'
+                        ? 'Solicitud rechazada'
+                        : 'Esperando autorización'
                       : cloudStatus === 'error'
                       ? 'No se pudo conectar'
                       : 'Nube desconectada'}
@@ -229,9 +287,17 @@ export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
                         <>
                           El acceso de <strong>{cloudEmail}</strong> fue suspendido temporalmente por Dirección.
                         </>
+                      ) : ownRequest?.status === 'pending' ? (
+                        <>
+                          Ya enviamos tu solicitud a la cuenta administradora (<strong>sec.jhon26@gmail.com</strong>). Apenas la acepte, esta pantalla se conectará automáticamente.
+                        </>
+                      ) : ownRequest?.status === 'rejected' ? (
+                        <>
+                          Dirección rechazó la solicitud de <strong>{cloudEmail}</strong>. Puedes volver a enviarla o cambiar de cuenta de Google.
+                        </>
                       ) : (
                         <>
-                          La cuenta <strong>{cloudEmail || 'seleccionada'}</strong> aún no está autorizada. Si eres administrador, cambia a <strong>sec.jhon26@gmail.com</strong>; si eres otro docente, pide que autoricen este correo aquí abajo.
+                          Enviando solicitud de acceso a Dirección para <strong>{cloudEmail || 'esta cuenta'}</strong>...
                         </>
                       )}
                     </p>
@@ -261,6 +327,17 @@ export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
                   </button>
                 ) : (
                   <>
+                    {cloudStatus === 'unauthorized' &&
+                      ownRequest?.status === 'rejected' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={onResubmitRequest}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-amber-800 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-amber-900 disabled:opacity-60"
+                        >
+                          <span>Volver a solicitar</span>
+                        </button>
+                      )}
                     {cloudStatus === 'unauthorized' && (
                       <button
                         type="button"
@@ -364,17 +441,67 @@ export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
             )}
           </section>
 
-          {/* Admin: Authorize other teachers' Google accounts */}
+          {/* Admin: Review pending requests, authorize teachers, manage members */}
           {isAdmin && (
             <>
+              {/* Pending Access Requests */}
+              <section className="space-y-2 border-t border-slate-200 pt-4">
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Solicitudes de acceso pendientes ({pendingRequests.length})
+                </h3>
+                {pendingRequests.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    No hay solicitudes pendientes. Cuando otra cuenta de Google intente conectarse, aparecerá aquí para que la aceptes o rechaces.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-amber-200 rounded-md border border-amber-300 bg-amber-50/60">
+                    {pendingRequests.map((req) => {
+                      const isWorking = requestBusyUid === req.uid;
+                      return (
+                        <li
+                          key={req.uid}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-slate-900">
+                              {req.fullName}
+                            </p>
+                            <p className="truncate text-slate-600">{req.email}</p>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isWorking}
+                              onClick={() => handleApproveRequest(req)}
+                              className="inline-flex items-center gap-1 rounded-md bg-emerald-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-800 disabled:opacity-60"
+                            >
+                              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Aceptar</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isWorking}
+                              onClick={() => handleRejectRequest(req)}
+                              className="rounded-md border border-red-300 bg-white px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-60"
+                            >
+                              Rechazar
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </section>
+
               <section className="space-y-3 border-t border-slate-200 pt-4">
                 <div>
                   <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
                     <UserPlus className="h-4 w-4 text-[#1E3A5F]" aria-hidden="true" />
-                    <span>Autorizar otro docente en la nube</span>
+                    <span>Autorizar otro docente por correo</span>
                   </h3>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    Agregue el correo Google de un compañero para que pueda ver y actualizar las mismas libretas desde su dispositivo.
+                    También puedes autorizar un correo Google por adelantado para que entre directo sin esperar aprobación.
                   </p>
                 </div>
 
@@ -420,38 +547,71 @@ export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
                   <p className="text-xs text-slate-500">Sin cuentas registradas.</p>
                 ) : (
                   <ul className="divide-y divide-slate-200 rounded-md border border-slate-200">
-                    {members.map((mem) => (
-                      <li
-                        key={mem.uid}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <p className="truncate font-semibold text-slate-900">
-                            {mem.fullName}
-                          </p>
-                          <p className="truncate text-slate-500">
-                            {mem.email} · {mem.role === 'admin' ? 'Administrador' : 'Docente'}
-                          </p>
-                        </div>
-                        {mem.uid !== cloudUid ? (
-                          <button
-                            type="button"
-                            onClick={() => handleToggleMember(mem)}
-                            className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
-                              mem.active
-                                ? 'border-slate-300 text-slate-700 hover:border-red-200 hover:bg-red-50 hover:text-red-700'
-                                : 'border-emerald-300 text-emerald-800 hover:bg-emerald-50'
-                            }`}
-                          >
-                            {mem.active ? 'Suspender' : 'Reactivar'}
-                          </button>
-                        ) : (
-                          <span className="text-[11px] font-medium text-emerald-700">
-                            Cuenta actual
-                          </span>
-                        )}
-                      </li>
-                    ))}
+                    {members.map((mem) => {
+                      const confirming = confirmRemoveUid === mem.uid;
+                      return (
+                        <li
+                          key={mem.uid}
+                          className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-slate-900">
+                              {mem.fullName}
+                            </p>
+                            <p className="truncate text-slate-500">
+                              {mem.email} · {mem.role === 'admin' ? 'Administrador' : 'Docente'}
+                              {!mem.active ? ' · Suspendido' : ''}
+                            </p>
+                          </div>
+                          {mem.uid !== cloudUid ? (
+                            confirming ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveMember(mem)}
+                                  className="rounded-md bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-700"
+                                >
+                                  Confirmar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRemoveUid(null)}
+                                  className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                                >
+                                  Cancelar
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleMember(mem)}
+                                  className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
+                                    mem.active
+                                      ? 'border-slate-300 text-slate-700 hover:bg-slate-100'
+                                      : 'border-emerald-300 text-emerald-800 hover:bg-emerald-50'
+                                  }`}
+                                >
+                                  {mem.active ? 'Suspender' : 'Reactivar'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmRemoveUid(mem.uid)}
+                                  className="inline-flex items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                                >
+                                  <Trash2 className="h-3 w-3" aria-hidden="true" />
+                                  <span>Quitar acceso</span>
+                                </button>
+                              </div>
+                            )
+                          ) : (
+                            <span className="text-[11px] font-medium text-emerald-700">
+                              Cuenta actual
+                            </span>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </section>

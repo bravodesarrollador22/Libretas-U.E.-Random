@@ -30,6 +30,8 @@ interface TeacherPortalProps {
   cloudStatus: CloudStatus;
   cloudEmail: string | null;
   unauthorizedReason?: CloudUnauthorizedReason | null;
+  ownRequestStatus?: 'pending' | 'approved' | 'rejected' | null;
+  pendingRequestsCount?: number;
   localOnlyCount: number;
   cloudBusy: boolean;
   onSelectSchool: (unidadEducativa: string) => void;
@@ -49,6 +51,8 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   cloudStatus,
   cloudEmail,
   unauthorizedReason,
+  ownRequestStatus = null,
+  pendingRequestsCount = 0,
   localOnlyCount,
   cloudBusy,
   onSelectSchool,
@@ -91,7 +95,9 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
       <section
         aria-label="Estado de sincronización en la nube"
         className={`mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm ${
-          cloudStatus === 'connected'
+          cloudStatus === 'connected' && pendingRequestsCount > 0
+            ? 'border-amber-300 bg-amber-50 text-amber-950'
+            : cloudStatus === 'connected'
             ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
             : cloudStatus === 'unauthorized'
             ? 'border-amber-200 bg-amber-50 text-amber-950'
@@ -100,19 +106,33 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
       >
         <div className="flex items-center gap-2.5">
           {cloudStatus === 'connected' ? (
-            <Cloud className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+            <Cloud
+              className={`h-4 w-4 shrink-0 ${
+                pendingRequestsCount > 0 ? 'text-amber-700' : 'text-emerald-700'
+              }`}
+              aria-hidden="true"
+            />
           ) : (
             <CloudOff className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
           )}
           <span className="text-xs sm:text-sm">
             {cloudStatus === 'connected' ? (
-              <>
-                Base de datos sincronizada en la nube
-                {cloudEmail ? ` (${cloudEmail})` : ''}
-                {localOnlyCount > 0
-                  ? ` · ${localOnlyCount} libreta(s) local(es) por subir`
-                  : ''}
-              </>
+              pendingRequestsCount > 0 ? (
+                <>
+                  <strong>
+                    {pendingRequestsCount} solicitud{pendingRequestsCount === 1 ? '' : 'es'} de acceso pendiente{pendingRequestsCount === 1 ? '' : 's'}
+                  </strong>{' '}
+                  por aceptar o rechazar.
+                </>
+              ) : (
+                <>
+                  Base de datos sincronizada en la nube
+                  {cloudEmail ? ` (${cloudEmail})` : ''}
+                  {localOnlyCount > 0
+                    ? ` · ${localOnlyCount} libreta(s) local(es) por subir`
+                    : ''}
+                </>
+              )
             ) : cloudStatus === 'checking' ? (
               'Verificando acceso a la base de datos en la nube...'
             ) : cloudStatus === 'unauthorized' ? (
@@ -125,6 +145,14 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
               ) : unauthorizedReason === 'inactive' ? (
                 <>
                   La cuenta <strong>{cloudEmail}</strong> está suspendida temporalmente por Dirección.
+                </>
+              ) : ownRequestStatus === 'pending' ? (
+                <>
+                  Solicitud enviada para <strong>{cloudEmail}</strong>. Esperando que Dirección la acepte.
+                </>
+              ) : ownRequestStatus === 'rejected' ? (
+                <>
+                  La solicitud de <strong>{cloudEmail}</strong> fue rechazada por Dirección.
                 </>
               ) : (
                 <>
@@ -154,7 +182,9 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
               onClick={onOpenCloud}
               className="rounded-md border border-current/20 bg-white/80 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-white"
             >
-              {localOnlyCount > 0 && cloudStatus === 'connected'
+              {cloudStatus === 'connected' && pendingRequestsCount > 0
+                ? 'Revisar solicitudes'
+                : localOnlyCount > 0 && cloudStatus === 'connected'
                 ? 'Subir libretas locales'
                 : 'Administrar nube'}
             </button>

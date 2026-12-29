@@ -653,3 +653,255 @@ export async function setMemberActive(
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
+
+export async function removeMemberAccess(
+  schoolId: string,
+  memberUid: string
+): Promise<void> {
+  const safeId = toSafeDocId(memberUid, 'mem');
+  const path = `schools/${schoolId}/members/${safeId}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'schools', schoolId, 'members', safeId));
+    batch.delete(doc(db, 'schools', schoolId, 'access_requests', safeId));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface CloudAccessRequestDoc {
+  uid: string;
+  schoolId: string;
+  email: string;
+  fullName: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedByUid?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function mapAccessRequestDoc(
+  schoolId: string,
+  docId: string,
+  d: Record<string, unknown>
+): CloudAccessRequestDoc {
+  return {
+    uid: typeof d.uid === 'string' ? d.uid : docId,
+    schoolId,
+    email: typeof d.email === 'string' ? d.email : '',
+    fullName: typeof d.fullName === 'string' ? d.fullName : '',
+    status:
+      d.status === 'approved' || d.status === 'rejected'
+        ? d.status
+        : 'pending',
+    reviewedByUid:
+      typeof d.reviewedByUid === 'string' ? d.reviewedByUid : undefined,
+    createdAt: timestampToIso(d.createdAt),
+    updatedAt: timestampToIso(d.updatedAt),
+  };
+}
+
+export async function submitOrGetAccessRequest(
+  schoolId: string,
+  user: User,
+  email: string,
+  displayFullName: string
+): Promise<CloudAccessRequestDoc> {
+  const safeUid = toSafeDocId(user.uid, 'req');
+  const safeEmail = email.trim().toLowerCase();
+  const safeName =
+    clampString(
+      (displayFullName || safeEmail).toUpperCase(),
+      FIELD_LIMITS.fullName
+    ) || 'DOCENTE';
+  const path = `schools/${schoolId}/access_requests/${safeUid}`;
+  const ref = doc(db, 'schools', schoolId, 'access_requests', safeUid);
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      return mapAccessRequestDoc(
+        schoolId,
+        snap.id,
+        snap.data() as Record<string, unknown>
+      );
+    }
+    await setDoc(ref, {
+      uid: safeUid,
+      schoolId,
+      email: safeEmail,
+      fullName: safeName,
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    const now = new Date().toISOString();
+    return {
+      uid: safeUid,
+      schoolId,
+      email: safeEmail,
+      fullName: safeName,
+      status: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function resubmitAccessRequest(
+  schoolId: string,
+  user: User,
+  displayFullName: string
+): Promise<void> {
+  const safeUid = toSafeDocId(user.uid, 'req');
+  const safeName =
+    clampString(
+      (displayFullName || user.email || 'DOCENTE').toUpperCase(),
+      FIELD_LIMITS.fullName
+    ) || 'DOCENTE';
+  const path = `schools/${schoolId}/access_requests/${safeUid}`;
+  try {
+    await updateDoc(doc(db, 'schools', schoolId, 'access_requests', safeUid), {
+      status: 'pending',
+      fullName: safeName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export function subscribeToOwnAccessRequest(
+  schoolId: string,
+  uid: string,
+  onData: (req: CloudAccessRequestDoc | null) => void,
+  onError: (error: unknown) => void
+): Unsubscribe {
+  const safeUid = toSafeDocId(uid, 'req');
+  const path = `schools/${schoolId}/access_requests/${safeUid}`;
+  return onSnapshot(
+    doc(db, 'schools', schoolId, 'access_requests', safeUid),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(null);
+        return;
+      }
+      onData(
+        mapAccessRequestDoc(
+          schoolId,
+          snap.id,
+          snap.data() as Record<string, unknown>
+        )
+      );
+    },
+    (error) => {
+      onError(error);
+      try {
+        handleFirestoreError(error, OperationType.GET, path);
+      } catch {
+        // Surfaced via callback
+      }
+    }
+  );
+}
+
+export function subscribeToAccessRequests(
+  schoolId: string,
+  onData: (requests: CloudAccessRequestDoc[]) => void,
+  onError: (error: unknown) => void
+): Unsubscribe {
+  const path = `schools/${schoolId}/access_requests`;
+  const q = query(
+    collection(db, 'schools', schoolId, 'access_requests'),
+    orderBy('updatedAt', 'desc'),
+    limit(50)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((dSnap) =>
+        mapAccessRequestDoc(
+          schoolId,
+          dSnap.id,
+          dSnap.data() as Record<string, unknown>
+        )
+      );
+      onData(list);
+    },
+    (error) => {
+      onError(error);
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch {
+        // Surfaced via callback
+      }
+    }
+  );
+}
+
+export async function approveAccessRequest(
+  schoolId: string,
+  req: CloudAccessRequestDoc,
+  adminUid: string
+): Promise<void> {
+  const safeUid = toSafeDocId(req.uid, 'req');
+  const reqRef = doc(db, 'schools', schoolId, 'access_requests', safeUid);
+  const memberRef = doc(db, 'schools', schoolId, 'members', safeUid);
+  const path = `schools/${schoolId}/access_requests/${safeUid}`;
+  const safeName =
+    clampString(req.fullName.toUpperCase(), FIELD_LIMITS.fullName) || 'DOCENTE';
+
+  try {
+    const memberSnap = await getDoc(memberRef);
+    const batch = writeBatch(db);
+    batch.update(reqRef, {
+      status: 'approved',
+      reviewedByUid: adminUid,
+      fullName: safeName,
+      updatedAt: serverTimestamp(),
+    });
+    if (memberSnap.exists()) {
+      batch.update(memberRef, {
+        fullName: safeName,
+        role: 'teacher',
+        active: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(memberRef, {
+        uid: safeUid,
+        schoolId,
+        email: req.email.trim().toLowerCase(),
+        fullName: safeName,
+        role: 'teacher',
+        active: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function rejectAccessRequest(
+  schoolId: string,
+  requestUid: string,
+  adminUid: string
+): Promise<void> {
+  const safeUid = toSafeDocId(requestUid, 'req');
+  const path = `schools/${schoolId}/access_requests/${safeUid}`;
+  try {
+    await updateDoc(doc(db, 'schools', schoolId, 'access_requests', safeUid), {
+      status: 'rejected',
+      reviewedByUid: adminUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}

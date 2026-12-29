@@ -7,6 +7,7 @@ interface TopBarProps {
   teacherName: string;
   savedCount: number;
   cloudStatus: CloudStatus;
+  pendingRequestsCount?: number;
   onGoToPortal: () => void;
   onFocusSheet: () => void;
   onOpenSaved: () => void;
@@ -22,6 +23,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   teacherName,
   savedCount,
   cloudStatus,
+  pendingRequestsCount = 0,
   onGoToPortal,
   onFocusSheet,
   onOpenSaved,
@@ -93,7 +95,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onOpenCloud}
             className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent py-1 transition-colors hover:border-slate-300 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1E3A5F] ${
-              cloudStatus === 'connected' ? 'text-emerald-800' : ''
+              pendingRequestsCount > 0
+                ? 'font-semibold text-amber-800'
+                : cloudStatus === 'connected'
+                ? 'text-emerald-800'
+                : ''
             }`}
           >
             {cloudStatus === 'connected' ? (
@@ -101,7 +107,11 @@ export const TopBar: React.FC<TopBarProps> = ({
             ) : (
               <CloudOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             )}
-            <span>Nube</span>
+            <span>
+              {pendingRequestsCount > 0
+                ? `Nube (${pendingRequestsCount})`
+                : 'Nube'}
+            </span>
           </button>
         </nav>
 

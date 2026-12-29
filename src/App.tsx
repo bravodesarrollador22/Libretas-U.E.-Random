@@ -21,20 +21,27 @@ import {
   getAreasForCourse,
   getCurriculumForCourse,
 } from './data/curriculum';
+import { doc, onSnapshot } from 'firebase/firestore';
 import {
   auth,
+  db,
   DEFAULT_SCHOOL_ID,
   googleProvider,
   isQuotaExceededError,
   QUOTA_UPGRADE_URL,
 } from './firebase';
 import {
+  CloudAccessRequestDoc,
   CloudRole,
   CloudUnauthorizedReason,
   deleteLibretaFromCloud,
   ensureCloudMembership,
+  resubmitAccessRequest,
   saveLibretaToCloud,
+  submitOrGetAccessRequest,
+  subscribeToAccessRequests,
   subscribeToLibretas,
+  subscribeToOwnAccessRequest,
   subscribeToSchool,
   updateSchoolInCloud,
   uploadLocalLibretasBatch,
@@ -105,6 +112,12 @@ export default function App() {
   const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
   const [unauthorizedReason, setUnauthorizedReason] =
     useState<CloudUnauthorizedReason | null>(null);
+  const [accessRequests, setAccessRequests] = useState<CloudAccessRequestDoc[]>(
+    []
+  );
+  const [ownRequest, setOwnRequest] = useState<CloudAccessRequestDoc | null>(
+    null
+  );
   const [cloudBusy, setCloudBusy] = useState<boolean>(false);
   const [cloudModalOpen, setCloudModalOpen] = useState<boolean>(false);
 
@@ -168,6 +181,8 @@ export default function App() {
         setCloudEmail(null);
         setCloudRole(null);
         setCloudRecords([]);
+        setAccessRequests([]);
+        setOwnRequest(null);
         setCloudStatus('disconnected');
         setCloudError(null);
         setUnauthorizedReason(null);
@@ -183,6 +198,7 @@ export default function App() {
       setCloudStatus('checking');
       setCloudError(null);
       setUnauthorizedReason(null);
+      setOwnRequest(null);
 
       try {
         const result = await ensureCloudMembership(
@@ -191,21 +207,47 @@ export default function App() {
           user.displayName || user.email || 'DOCENTE'
         );
         if (!active) return;
-        setCloudEmail(
+        const resolvedEmail =
           result.email ||
-            user.email ||
-            user.providerData?.find((p) => Boolean(p.email))?.email ||
-            null
-        );
+          user.email ||
+          user.providerData?.find((p) => Boolean(p.email))?.email ||
+          null;
+        setCloudEmail(resolvedEmail);
         if (!result.authorized) {
           setCloudRole(null);
           setCloudRecords([]);
-          setUnauthorizedReason(result.reason ?? 'not-invited');
+          const reason = result.reason ?? 'not-invited';
+          setUnauthorizedReason(reason);
           setCloudStatus('unauthorized');
+
+          if (reason === 'not-invited' && resolvedEmail) {
+            try {
+              const req = await submitOrGetAccessRequest(
+                DEFAULT_SCHOOL_ID,
+                user,
+                resolvedEmail,
+                user.displayName || resolvedEmail
+              );
+              if (!active) return;
+              setOwnRequest(req);
+              if (req.status === 'pending') {
+                showNotice(
+                  'info',
+                  `Solicitud enviada a Dirección para ${resolvedEmail}.`
+                );
+              }
+            } catch {
+              if (!active) return;
+              setCloudError(
+                'No se pudo enviar automáticamente la solicitud de acceso.'
+              );
+            }
+          }
           return;
         }
         setCloudRole(result.role);
         setUnauthorizedReason(null);
+        setOwnRequest(null);
         setCloudStatus('connected');
       } catch (err) {
         if (!active) return;
@@ -223,7 +265,7 @@ export default function App() {
       active = false;
       unsubAuth();
     };
-  }, []);
+  }, [showNotice]);
 
   // Attach real-time Firestore listeners only when authenticated AND authorized
   const cloudUid = cloudUser?.uid ?? null;
@@ -267,11 +309,102 @@ export default function App() {
       (err) => reportCloudError(err, 'Error al sincronizar las libretas desde la nube.')
     );
 
+    const unsubSelfMember = onSnapshot(
+      doc(db, 'schools', DEFAULT_SCHOOL_ID, 'members', cloudUid),
+      (snap) => {
+        if (cloudRole === 'admin') return;
+        if (!snap.exists()) {
+          setCloudRole(null);
+          setCloudRecords([]);
+          setUnauthorizedReason('not-invited');
+          setCloudStatus('unauthorized');
+          showNotice('info', 'Tu acceso a la nube fue retirado por Dirección.');
+          return;
+        }
+        const data = snap.data();
+        if (data.active !== true) {
+          setCloudRole(null);
+          setCloudRecords([]);
+          setUnauthorizedReason('inactive');
+          setCloudStatus('unauthorized');
+          showNotice('info', 'Tu acceso a la nube fue suspendido por Dirección.');
+        }
+      },
+      () => {
+        // Ignore transient listener errors; other listeners surface quota/network issues
+      }
+    );
+
     return () => {
       unsubSchool();
       unsubLibretas();
+      unsubSelfMember();
     };
-  }, [cloudStatus, cloudUid, reportCloudError]);
+  }, [cloudStatus, cloudUid, cloudRole, reportCloudError, showNotice]);
+
+  // Admin: subscribe to incoming Google access requests in real time
+  useEffect(() => {
+    if (cloudStatus !== 'connected' || cloudRole !== 'admin' || !cloudUid) {
+      setAccessRequests([]);
+      return;
+    }
+    return subscribeToAccessRequests(
+      DEFAULT_SCHOOL_ID,
+      (requests) => setAccessRequests(requests),
+      () => {
+        // Silently avoid spamming notices if listener momentarily fails
+      }
+    );
+  }, [cloudStatus, cloudRole, cloudUid]);
+
+  // Requester: watch own access request and auto-connect once approved
+  useEffect(() => {
+    if (
+      cloudStatus !== 'unauthorized' ||
+      unauthorizedReason !== 'not-invited' ||
+      !cloudUid
+    ) {
+      return;
+    }
+    let active = true;
+    let rechecking = false;
+    return subscribeToOwnAccessRequest(
+      DEFAULT_SCHOOL_ID,
+      cloudUid,
+      async (req) => {
+        if (!active) return;
+        setOwnRequest(req);
+        if (req?.status === 'approved' && !rechecking && auth.currentUser) {
+          rechecking = true;
+          try {
+            const result = await ensureCloudMembership(
+              auth.currentUser,
+              loadSchoolInfo(),
+              auth.currentUser.displayName || req.fullName || req.email
+            );
+            if (!active) return;
+            if (result.authorized) {
+              setCloudRole(result.role);
+              setUnauthorizedReason(null);
+              setOwnRequest(null);
+              setCloudStatus('connected');
+              showNotice(
+                'success',
+                'Dirección aceptó tu solicitud. Nube conectada automáticamente.'
+              );
+            }
+          } catch {
+            // Keep waiting cleanly without breaking the UI
+          } finally {
+            rechecking = false;
+          }
+        }
+      },
+      () => {
+        // Avoid disruptive toast on initial listener race
+      }
+    );
+  }, [cloudStatus, unauthorizedReason, cloudUid, showNotice]);
 
   const handleConnectGoogle = useCallback(async () => {
     setCloudBusy(true);
@@ -279,7 +412,7 @@ export default function App() {
     setUnauthorizedDomain(null);
     try {
       await signInWithPopup(auth, googleProvider);
-      showNotice('success', 'Cuenta de Google conectada. Sincronizando base de datos...');
+      showNotice('info', 'Cuenta de Google seleccionada. Verificando acceso en la nube...');
     } catch (err) {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -316,6 +449,21 @@ export default function App() {
       setCloudBusy(false);
     }
   }, [showNotice]);
+
+  const handleResubmitRequest = useCallback(async () => {
+    if (!cloudUser) return;
+    setCloudBusy(true);
+    try {
+      const displayName =
+        session?.fullName || cloudUser.displayName || cloudEmail || 'DOCENTE';
+      await resubmitAccessRequest(DEFAULT_SCHOOL_ID, cloudUser, displayName);
+      showNotice('success', 'Solicitud reenviada a Dirección.');
+    } catch (err) {
+      reportCloudError(err, 'No se pudo volver a enviar la solicitud de acceso.');
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [cloudUser, session, cloudEmail, showNotice, reportCloudError]);
 
   const handleUploadLocalLibretas = useCallback(async () => {
     if (cloudStatus !== 'connected' || !cloudUser) return;
@@ -869,6 +1017,11 @@ export default function App() {
     (rec) => rec.school.unidadEducativa.trim().toUpperCase() === activeSchoolKey
   );
 
+  const pendingRequestsCount =
+    cloudStatus === 'connected' && cloudRole === 'admin'
+      ? accessRequests.filter((r) => r.status === 'pending').length
+      : 0;
+
   // Stage 1: Teacher Login
   if (!session) {
     return <LoginScreen onAuthenticated={handleAuthenticated} />;
@@ -881,6 +1034,7 @@ export default function App() {
         teacherName={session.fullName}
         savedCount={schoolRecords.length}
         cloudStatus={cloudStatus}
+        pendingRequestsCount={pendingRequestsCount}
         onGoToPortal={handleGoToPortal}
         onFocusSheet={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
         onOpenSaved={() => setSavedModalOpen(true)}
@@ -927,6 +1081,8 @@ export default function App() {
             cloudStatus={cloudStatus}
             cloudEmail={cloudEmail}
             unauthorizedReason={unauthorizedReason}
+            ownRequestStatus={ownRequest?.status ?? null}
+            pendingRequestsCount={pendingRequestsCount}
             localOnlyCount={localOnlyRecords.length}
             cloudBusy={cloudBusy}
             onSelectSchool={handleSelectSchoolFromPortal}
@@ -1132,11 +1288,14 @@ export default function App() {
         cloudError={cloudError}
         unauthorizedDomain={unauthorizedDomain}
         unauthorizedReason={unauthorizedReason}
+        accessRequests={accessRequests}
+        ownRequest={ownRequest}
         localOnlyCount={localOnlyRecords.length}
         busy={cloudBusy}
         onClose={() => setCloudModalOpen(false)}
         onConnectGoogle={handleConnectGoogle}
         onDisconnectGoogle={handleDisconnectGoogle}
+        onResubmitRequest={handleResubmitRequest}
         onUploadLocalLibretas={handleUploadLocalLibretas}
         onNotify={showNotice}
       />

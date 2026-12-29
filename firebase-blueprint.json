@@ -284,6 +284,59 @@
         }
       },
       "required": ["uid"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Solicitud enviada por otra cuenta de Google verificada para que Dirección acepte o rechace su acceso a las libretas.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 160,
+          "minLength": 2
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "schoolId",
+        "email",
+        "fullName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -302,6 +355,10 @@
     "/schools/{schoolId}/invites/{inviteId}": {
       "schema": { "$ref": "#/entities/SchoolInvite" },
       "description": "Invitaciones de acceso docente por correo Google verificado. Contiene correo (PII aislada)."
+    },
+    "/schools/{schoolId}/access_requests/{requestUid}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Solicitudes de acceso de cuentas Google no autorizadas para aprobación o rechazo de Dirección."
     },
     "/schools/{schoolId}/libretas/{libretaId}": {
       "schema": { "$ref": "#/entities/Libreta" },
