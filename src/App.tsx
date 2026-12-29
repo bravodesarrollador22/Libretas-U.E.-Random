@@ -7,6 +7,8 @@ import {
   Save,
   Settings2,
 } from 'lucide-react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { CloudAccessModal, CloudStatus } from './components/CloudAccessModal';
 import { EscalaModal } from './components/EscalaModal';
 import { GradeUpdateItem, LibretaSheet } from './components/LibretaSheet';
 import { LoginScreen } from './components/LoginScreen';
@@ -19,6 +21,23 @@ import {
   getAreasForCourse,
   getCurriculumForCourse,
 } from './data/curriculum';
+import {
+  auth,
+  DEFAULT_SCHOOL_ID,
+  googleProvider,
+  isQuotaExceededError,
+  QUOTA_UPGRADE_URL,
+} from './firebase';
+import {
+  CloudRole,
+  deleteLibretaFromCloud,
+  ensureCloudMembership,
+  saveLibretaToCloud,
+  subscribeToLibretas,
+  subscribeToSchool,
+  updateSchoolInCloud,
+  uploadLocalLibretasBatch,
+} from './services/firestoreService';
 import {
   GradoName,
   GradesMap,
@@ -73,9 +92,17 @@ export default function App() {
 
   const [schools, setSchools] = useState<SchoolInfo[]>(() => loadSchoolsList());
   const [school, setSchool] = useState<SchoolInfo>(() => loadSchoolInfo());
-  const [savedRecords, setSavedRecords] = useState<LibretaRecord[]>(() =>
+  const [localRecords, setLocalRecords] = useState<LibretaRecord[]>(() =>
     loadSavedLibretas()
   );
+  const [cloudRecords, setCloudRecords] = useState<LibretaRecord[]>([]);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudStatus>('disconnected');
+  const [cloudRole, setCloudRole] = useState<CloudRole | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const [cloudBusy, setCloudBusy] = useState<boolean>(false);
+  const [cloudModalOpen, setCloudModalOpen] = useState<boolean>(false);
+
   const [activeRecordId, setActiveRecordId] = useState<string | null>(null);
   const [student, setStudent] = useState<StudentInfo>({ ...EMPTY_STUDENT });
   const [grades, setGrades] = useState<GradesMap>(() => createEmptyGrades());
@@ -91,15 +118,209 @@ export default function App() {
   const [schoolModalOpen, setSchoolModalOpen] = useState<boolean>(false);
   const [scaleModalOpen, setScaleModalOpen] = useState<boolean>(false);
 
+  const savedRecords =
+    cloudStatus === 'connected' ? cloudRecords : localRecords;
+
+  const cloudIds = new Set(cloudRecords.map((r) => r.id));
+  const localOnlyRecords =
+    cloudStatus === 'connected'
+      ? localRecords.filter(
+          (rec) => !rec.id.startsWith('seed-') && !cloudIds.has(rec.id)
+        )
+      : [];
+
   const showNotice = useCallback((tone: NoticeTone, text: string) => {
     setNotice({ tone, text });
   }, []);
+
+  const reportCloudError = useCallback(
+    (error: unknown, fallbackMessage: string) => {
+      if (isQuotaExceededError(error)) {
+        showNotice(
+          'error',
+          `Se alcanzó la cuota diaria gratuita de la base de datos. Se reinicia a medianoche (hora del Pacífico). Detalles: ${QUOTA_UPGRADE_URL}`
+        );
+        return;
+      }
+      showNotice('error', fallbackMessage);
+    },
+    [showNotice]
+  );
 
   useEffect(() => {
     if (!notice || notice.tone === 'error') return;
     const timer = window.setTimeout(() => setNotice(null), 4500);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  // Subscribe to Firebase Authentication state (Google Sign-In)
+  useEffect(() => {
+    let active = true;
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
+      if (!user) {
+        setCloudUser(null);
+        setCloudRole(null);
+        setCloudRecords([]);
+        setCloudStatus('disconnected');
+        setCloudError(null);
+        return;
+      }
+
+      setCloudUser(user);
+      setCloudStatus('checking');
+      setCloudError(null);
+
+      try {
+        const result = await ensureCloudMembership(
+          user,
+          loadSchoolInfo(),
+          user.displayName || user.email || 'DOCENTE'
+        );
+        if (!active) return;
+        if (!result.authorized) {
+          setCloudRole(null);
+          setCloudRecords([]);
+          setCloudStatus('unauthorized');
+          return;
+        }
+        setCloudRole(result.role);
+        setCloudStatus('connected');
+      } catch (err) {
+        if (!active) return;
+        setCloudRole(null);
+        setCloudStatus('error');
+        setCloudError(
+          isQuotaExceededError(err)
+            ? 'Cuota diaria gratuita alcanzada en la base de datos.'
+            : 'No se pudo verificar el acceso en la nube.'
+        );
+      }
+    });
+    return () => {
+      active = false;
+      unsubAuth();
+    };
+  }, []);
+
+  // Attach real-time Firestore listeners only when authenticated AND authorized
+  const cloudUid = cloudUser?.uid ?? null;
+  useEffect(() => {
+    if (cloudStatus !== 'connected' || !cloudUid) return;
+
+    const unsubSchool = subscribeToSchool(
+      DEFAULT_SCHOOL_ID,
+      (remoteSchool) => {
+        if (!remoteSchool) return;
+        setSchool((prev) => {
+          const synced: SchoolInfo = {
+            ...remoteSchool,
+            nombreMaestro: prev.nombreMaestro,
+          };
+          persistSchoolInfo(synced);
+          return synced;
+        });
+        setSchools((prev) => {
+          const idx = prev.findIndex(
+            (s) =>
+              s.unidadEducativa.trim().toUpperCase() ===
+              remoteSchool.unidadEducativa.trim().toUpperCase()
+          );
+          const next =
+            idx >= 0
+              ? prev.map((s, i) => (i === idx ? { ...s, ...remoteSchool } : s))
+              : [remoteSchool, ...prev];
+          persistSchoolsList(next);
+          return next;
+        });
+      },
+      (err) => reportCloudError(err, 'Error al sincronizar los datos de la Unidad Educativa.')
+    );
+
+    const unsubLibretas = subscribeToLibretas(
+      DEFAULT_SCHOOL_ID,
+      (records) => {
+        setCloudRecords(records);
+      },
+      (err) => reportCloudError(err, 'Error al sincronizar las libretas desde la nube.')
+    );
+
+    return () => {
+      unsubSchool();
+      unsubLibretas();
+    };
+  }, [cloudStatus, cloudUid, reportCloudError]);
+
+  const handleConnectGoogle = useCallback(async () => {
+    setCloudBusy(true);
+    setCloudError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      showNotice('success', 'Cuenta de Google conectada. Sincronizando base de datos...');
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      if (code === 'auth/popup-closed-by-user') {
+        showNotice('info', 'Inicio de sesión con Google cancelado.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setCloudError(
+          'Este dominio aún no está autorizado en Firebase Authentication (Authorized domains).'
+        );
+        showNotice(
+          'error',
+          'Agrega este dominio en Firebase Console → Authentication → Authorized domains.'
+        );
+      } else {
+        setCloudError('No se pudo iniciar sesión con Google.');
+        showNotice('error', 'No se pudo conectar con Google. Intente nuevamente.');
+      }
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [showNotice]);
+
+  const handleDisconnectGoogle = useCallback(async () => {
+    setCloudBusy(true);
+    try {
+      await signOut(auth);
+      showNotice('info', 'Sincronización en la nube desconectada en este navegador.');
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [showNotice]);
+
+  const handleUploadLocalLibretas = useCallback(async () => {
+    if (cloudStatus !== 'connected' || !cloudUser) return;
+    if (localOnlyRecords.length === 0) return;
+    setCloudBusy(true);
+    try {
+      const actor = session?.fullName ?? school.nombreMaestro ?? cloudUser.email ?? 'DOCENTE';
+      const count = await uploadLocalLibretasBatch(
+        DEFAULT_SCHOOL_ID,
+        localOnlyRecords,
+        cloudUser,
+        actor
+      );
+      showNotice(
+        'success',
+        `${count} libreta(s) local(es) subida(s) a la nube correctamente.`
+      );
+    } catch (err) {
+      reportCloudError(err, 'No se pudieron subir las libretas locales a la nube.');
+    } finally {
+      setCloudBusy(false);
+    }
+  }, [
+    cloudStatus,
+    cloudUser,
+    localOnlyRecords,
+    session,
+    school.nombreMaestro,
+    showNotice,
+    reportCloudError,
+  ]);
 
   const handleAuthenticated = useCallback(
     (nextSession: TeacherSession) => {
@@ -134,6 +355,7 @@ export default function App() {
     setSavedModalOpen(false);
     setSchoolModalOpen(false);
     setScaleModalOpen(false);
+    setCloudModalOpen(false);
     setNotice(null);
   }, []);
 
@@ -289,7 +511,7 @@ export default function App() {
     setIsDirty(true);
   }, [grades, student.anioEscolaridad]);
 
-  const handleSaveLibreta = useCallback(() => {
+  const handleSaveLibreta = useCallback(async () => {
     const activeAreas = getAreasForCourse(student.anioEscolaridad);
     const errors = validarLibreta(student, grades, activeAreas);
     if (errors.length > 0) {
@@ -310,6 +532,7 @@ export default function App() {
       ? savedRecords.find((r) => r.id === activeRecordId)
       : undefined;
     const recordId = existingById?.id ?? `lib-${Date.now()}`;
+    const actorName = session?.fullName ?? school.nombreMaestro ?? 'DOCENTE';
 
     const record: LibretaRecord = {
       id: recordId,
@@ -322,15 +545,39 @@ export default function App() {
       informePersonalizado,
       promedioGeneral,
       updatedAt: now,
-      creadoPor: existingById?.creadoPor ?? session?.fullName ?? school.nombreMaestro,
-      actualizadoPor: session?.fullName ?? school.nombreMaestro,
+      creadoPor: existingById?.creadoPor ?? actorName,
+      actualizadoPor: actorName,
     };
 
-    const nextRecords = existingById
-      ? savedRecords.map((r) => (r.id === recordId ? record : r))
-      : [record, ...savedRecords];
+    if (cloudStatus === 'connected' && cloudUser) {
+      try {
+        const savedId = await saveLibretaToCloud(
+          DEFAULT_SCHOOL_ID,
+          record,
+          cloudUser,
+          actorName
+        );
+        setStudent(trimmedStudent);
+        setActiveRecordId(savedId);
+        setValidationErrors([]);
+        setIsDirty(false);
+        showNotice(
+          'success',
+          existingById
+            ? `Libreta actualizada en la nube: ${trimmedStudent.apellidosNombres}.`
+            : `Libreta guardada en la nube: ${trimmedStudent.apellidosNombres}.`
+        );
+      } catch (err) {
+        reportCloudError(err, 'No se pudo guardar la libreta en la nube.');
+      }
+      return;
+    }
 
-    setSavedRecords(nextRecords);
+    const nextRecords = existingById
+      ? localRecords.map((r) => (r.id === recordId ? record : r))
+      : [record, ...localRecords];
+
+    setLocalRecords(nextRecords);
     persistLibretas(nextRecords);
     setStudent(trimmedStudent);
     setActiveRecordId(recordId);
@@ -339,19 +586,23 @@ export default function App() {
     showNotice(
       'success',
       existingById
-        ? `Libreta actualizada: ${trimmedStudent.apellidosNombres}.`
-        : `Libreta guardada: ${trimmedStudent.apellidosNombres}.`
+        ? `Libreta actualizada localmente: ${trimmedStudent.apellidosNombres}.`
+        : `Libreta guardada localmente: ${trimmedStudent.apellidosNombres}.`
     );
   }, [
     student,
     grades,
     activeRecordId,
     savedRecords,
+    localRecords,
     school,
     informePersonalizado,
     informePromocion,
     session,
+    cloudStatus,
+    cloudUser,
     showNotice,
+    reportCloudError,
   ]);
 
   const handlePrint = useCallback(() => {
@@ -422,7 +673,8 @@ export default function App() {
   );
 
   const handleDuplicateRecord = useCallback(
-    (record: LibretaRecord) => {
+    async (record: LibretaRecord) => {
+      const actorName = session?.fullName ?? school.nombreMaestro ?? 'DOCENTE';
       const copy: LibretaRecord = {
         ...structuredClone(record),
         id: `lib-${Date.now()}`,
@@ -430,27 +682,50 @@ export default function App() {
           ...record.student,
           apellidosNombres: `${record.student.apellidosNombres} (COPIA)`,
         },
+        creadoPor: actorName,
+        actualizadoPor: actorName,
         updatedAt: new Date().toISOString(),
       };
-      const next = [copy, ...savedRecords];
-      setSavedRecords(next);
+      if (cloudStatus === 'connected' && cloudUser) {
+        try {
+          await saveLibretaToCloud(DEFAULT_SCHOOL_ID, copy, cloudUser, actorName);
+          showNotice('info', `Copia creada en la nube: ${copy.student.apellidosNombres}.`);
+        } catch (err) {
+          reportCloudError(err, 'No se pudo duplicar la libreta en la nube.');
+        }
+        return;
+      }
+      const next = [copy, ...localRecords];
+      setLocalRecords(next);
       persistLibretas(next);
-      showNotice('info', `Copia creada: ${copy.student.apellidosNombres}.`);
+      showNotice('info', `Copia creada localmente: ${copy.student.apellidosNombres}.`);
     },
-    [savedRecords, showNotice]
+    [localRecords, session, school.nombreMaestro, cloudStatus, cloudUser, showNotice, reportCloudError]
   );
 
   const handleDeleteRecord = useCallback(
-    (id: string) => {
-      const next = savedRecords.filter((r) => r.id !== id);
-      setSavedRecords(next);
+    async (id: string) => {
+      if (cloudStatus === 'connected' && cloudUser) {
+        try {
+          await deleteLibretaFromCloud(DEFAULT_SCHOOL_ID, id);
+          if (activeRecordId === id) {
+            setActiveRecordId(null);
+          }
+          showNotice('info', 'Libreta eliminada de la nube.');
+        } catch (err) {
+          reportCloudError(err, 'No se pudo eliminar la libreta en la nube.');
+        }
+        return;
+      }
+      const next = localRecords.filter((r) => r.id !== id);
+      setLocalRecords(next);
       persistLibretas(next);
       if (activeRecordId === id) {
         setActiveRecordId(null);
       }
       showNotice('info', 'Libreta eliminada del almacenamiento local.');
     },
-    [savedRecords, activeRecordId, showNotice]
+    [localRecords, activeRecordId, cloudStatus, cloudUser, showNotice, reportCloudError]
   );
 
   const handleOpenEditSchool = useCallback(() => {
@@ -458,7 +733,7 @@ export default function App() {
   }, []);
 
   const handleSaveSchool = useCallback(
-    (nextSchool: SchoolInfo) => {
+    async (nextSchool: SchoolInfo) => {
       const oldName = school.unidadEducativa.trim().toUpperCase();
 
       setSchools((prev) => {
@@ -475,9 +750,31 @@ export default function App() {
 
       setSchool(nextSchool);
       persistSchoolInfo(nextSchool);
+
+      if (cloudStatus === 'connected' && cloudUser) {
+        if (cloudRole !== 'admin') {
+          showNotice(
+            'info',
+            'Cambios aplicados en esta sesión. Solo Dirección puede actualizar los datos globales en la nube.'
+          );
+          return;
+        }
+        try {
+          await updateSchoolInCloud(
+            DEFAULT_SCHOOL_ID,
+            nextSchool,
+            session?.fullName ?? nextSchool.nombreMaestro ?? 'ADMIN'
+          );
+          showNotice('success', 'Datos de la Unidad Educativa actualizados en la nube.');
+        } catch (err) {
+          reportCloudError(err, 'No se pudieron guardar los datos institucionales en la nube.');
+        }
+        return;
+      }
+
       showNotice('success', 'Datos de la Unidad Educativa actualizados.');
     },
-    [school.unidadEducativa, showNotice]
+    [school.unidadEducativa, cloudStatus, cloudUser, cloudRole, session, showNotice, reportCloudError]
   );
 
   const handleExportJson = useCallback(() => {
@@ -494,23 +791,37 @@ export default function App() {
           showNotice('error', 'El archivo no contiene libretas válidas.');
           return;
         }
+        if (cloudStatus === 'connected' && cloudUser) {
+          const actor = session?.fullName ?? school.nombreMaestro ?? 'DOCENTE';
+          const count = await uploadLocalLibretasBatch(
+            DEFAULT_SCHOOL_ID,
+            imported,
+            cloudUser,
+            actor
+          );
+          showNotice(
+            'success',
+            `${count} libreta(s) importada(s) y sincronizada(s) en la nube.`
+          );
+          return;
+        }
         const byId = new Map<string, LibretaRecord>();
-        for (const rec of savedRecords) byId.set(rec.id, rec);
+        for (const rec of localRecords) byId.set(rec.id, rec);
         for (const rec of imported) byId.set(rec.id, rec);
         const merged = Array.from(byId.values()).sort((a, b) =>
           b.updatedAt.localeCompare(a.updatedAt)
         );
-        setSavedRecords(merged);
+        setLocalRecords(merged);
         persistLibretas(merged);
         showNotice(
           'success',
           `${imported.length} libreta(s) importada(s) correctamente.`
         );
-      } catch {
-        showNotice('error', 'No se pudo leer el archivo JSON de respaldo.');
+      } catch (err) {
+        reportCloudError(err, 'No se pudo leer el archivo JSON de respaldo.');
       }
     },
-    [savedRecords, showNotice]
+    [localRecords, cloudStatus, cloudUser, session, school.nombreMaestro, showNotice, reportCloudError]
   );
 
   // Keyboard shortcuts: Ctrl+S to save when editing a sheet
@@ -543,11 +854,13 @@ export default function App() {
         mode={view}
         teacherName={session.fullName}
         savedCount={schoolRecords.length}
+        cloudStatus={cloudStatus}
         onGoToPortal={handleGoToPortal}
         onFocusSheet={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
         onOpenSaved={() => setSavedModalOpen(true)}
         onOpenSchool={handleOpenEditSchool}
         onOpenScale={() => setScaleModalOpen(true)}
+        onOpenCloud={() => setCloudModalOpen(true)}
         onPrint={handlePrint}
         onLogout={handleLogout}
       />
@@ -585,10 +898,16 @@ export default function App() {
             selectedSchool={school}
             selectedGestion={school.gestion}
             savedRecords={schoolRecords}
+            cloudStatus={cloudStatus}
+            cloudEmail={cloudUser?.email ?? null}
+            localOnlyCount={localOnlyRecords.length}
+            cloudBusy={cloudBusy}
             onSelectSchool={handleSelectSchoolFromPortal}
             onSelectGestion={handleSelectGestionFromPortal}
             onEditSchool={handleOpenEditSchool}
             onSelectCourse={handleSelectCourse}
+            onOpenCloud={() => setCloudModalOpen(true)}
+            onConnectGoogle={handleConnectGoogle}
           />
         </>
       ) : (
@@ -774,6 +1093,23 @@ export default function App() {
       <EscalaModal
         isOpen={scaleModalOpen}
         onClose={() => setScaleModalOpen(false)}
+      />
+
+      <CloudAccessModal
+        isOpen={cloudModalOpen}
+        schoolId={DEFAULT_SCHOOL_ID}
+        cloudStatus={cloudStatus}
+        cloudEmail={cloudUser?.email ?? null}
+        cloudUid={cloudUser?.uid ?? null}
+        cloudRole={cloudRole}
+        cloudError={cloudError}
+        localOnlyCount={localOnlyRecords.length}
+        busy={cloudBusy}
+        onClose={() => setCloudModalOpen(false)}
+        onConnectGoogle={handleConnectGoogle}
+        onDisconnectGoogle={handleDisconnectGoogle}
+        onUploadLocalLibretas={handleUploadLocalLibretas}
+        onNotify={showNotice}
       />
     </div>
   );

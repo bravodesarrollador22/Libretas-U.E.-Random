@@ -1,0 +1,311 @@
+{
+  "entities": {
+    "School": {
+      "title": "School",
+      "description": "Metadata de la Unidad Educativa sincronizada en la nube.",
+      "type": "object",
+      "properties": {
+        "schoolId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identificador único de la Unidad Educativa."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID del administrador creador del registro."
+        },
+        "unidadEducativa": {
+          "type": "string",
+          "maxLength": 160,
+          "minLength": 3,
+          "description": "Código SIE y nombre oficial de la Unidad Educativa."
+        },
+        "distritoEducativo": {
+          "type": "string",
+          "maxLength": 120,
+          "minLength": 1
+        },
+        "turno": {
+          "type": "string",
+          "maxLength": 80,
+          "minLength": 1
+        },
+        "departamento": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1
+        },
+        "dependencia": {
+          "type": "string",
+          "maxLength": 60,
+          "minLength": 1
+        },
+        "gestion": {
+          "type": "string",
+          "maxLength": 4,
+          "minLength": 4,
+          "pattern": "^[0-9]{4}$"
+        },
+        "nombreDirector": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "actualizadoPor": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "schoolId",
+        "ownerUid",
+        "unidadEducativa",
+        "distritoEducativo",
+        "turno",
+        "departamento",
+        "dependencia",
+        "gestion",
+        "nombreDirector",
+        "actualizadoPor",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SchoolMember": {
+      "title": "SchoolMember",
+      "description": "Cuenta de Google autorizada como maestra o administrador de la Unidad Educativa.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 160,
+          "minLength": 2
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "teacher"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "joinedViaInviteId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "schoolId",
+        "email",
+        "fullName",
+        "role",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SchoolInvite": {
+      "title": "SchoolInvite",
+      "description": "Autorización pendiente o aceptada para que un maestro vincule su correo Google a la Unidad Educativa.",
+      "type": "object",
+      "properties": {
+        "inviteId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 160,
+          "minLength": 2
+        },
+        "role": {
+          "type": "string",
+          "enum": ["teacher"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "revoked"]
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "acceptedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "inviteId",
+        "schoolId",
+        "email",
+        "fullName",
+        "role",
+        "status",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Libreta": {
+      "title": "Libreta",
+      "description": "Libreta Escolar Electrónica compartida entre los docentes autorizados de la Unidad Educativa.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "schoolId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "school": {
+          "type": "object",
+          "description": "Copia estructurada de SchoolInfo al guardar la libreta."
+        },
+        "student": {
+          "type": "object",
+          "description": "Datos del estudiante: codigoRude (<=40), apellidosNombres (<=160), anioEscolaridad (<=80)."
+        },
+        "grades": {
+          "type": "object",
+          "description": "Mapa acotado (<=16 áreas curriculares conocidas) con notas t1, t2, t3."
+        },
+        "informePromocion": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "informePersonalizado": {
+          "type": "boolean"
+        },
+        "promedioGeneral": {
+          "type": "number"
+        },
+        "creadoPor": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "actualizadoPor": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "schoolId",
+        "ownerUid",
+        "school",
+        "student",
+        "grades",
+        "informePromocion",
+        "informePersonalizado",
+        "promedioGeneral",
+        "creadoPor",
+        "actualizadoPor",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Admin": {
+      "title": "Admin",
+      "description": "Marcador de privilegio administrativo gestionado exclusivamente fuera del cliente.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        }
+      },
+      "required": ["uid"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/Admin" },
+      "description": "Documentos de administradores del sistema (sin escritura desde cliente)."
+    },
+    "/schools/{schoolId}": {
+      "schema": { "$ref": "#/entities/School" },
+      "description": "Unidades Educativas registradas y su configuración compartida."
+    },
+    "/schools/{schoolId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/SchoolMember" },
+      "description": "Miembros autorizados (maestros y administradores) de la Unidad Educativa. Contiene correo (PII aislada)."
+    },
+    "/schools/{schoolId}/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/SchoolInvite" },
+      "description": "Invitaciones de acceso docente por correo Google verificado. Contiene correo (PII aislada)."
+    },
+    "/schools/{schoolId}/libretas/{libretaId}": {
+      "schema": { "$ref": "#/entities/Libreta" },
+      "description": "Libretas escolares compartidas entre docentes autorizados de la Unidad Educativa."
+    }
+  }
+}

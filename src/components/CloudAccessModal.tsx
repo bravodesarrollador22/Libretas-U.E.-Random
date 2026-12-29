@@ -1,0 +1,411 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Cloud,
+  CloudOff,
+  LogOut,
+  Trash2,
+  UploadCloud,
+  UserCheck,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import {
+  CloudInviteDoc,
+  CloudMemberDoc,
+  CloudRole,
+  createTeacherInvite,
+  revokeTeacherInvite,
+  setMemberActive,
+  subscribeToInvites,
+  subscribeToMembers,
+} from '../services/firestoreService';
+
+export type CloudStatus =
+  | 'disconnected'
+  | 'checking'
+  | 'connected'
+  | 'unauthorized'
+  | 'error';
+
+interface CloudAccessModalProps {
+  isOpen: boolean;
+  schoolId: string;
+  cloudStatus: CloudStatus;
+  cloudEmail: string | null;
+  cloudUid: string | null;
+  cloudRole: CloudRole | null;
+  cloudError: string | null;
+  localOnlyCount: number;
+  busy: boolean;
+  onClose: () => void;
+  onConnectGoogle: () => void;
+  onDisconnectGoogle: () => void;
+  onUploadLocalLibretas: () => void;
+  onNotify: (tone: 'success' | 'error' | 'info', text: string) => void;
+}
+
+export const CloudAccessModal: React.FC<CloudAccessModalProps> = ({
+  isOpen,
+  schoolId,
+  cloudStatus,
+  cloudEmail,
+  cloudUid,
+  cloudRole,
+  cloudError,
+  localOnlyCount,
+  busy,
+  onClose,
+  onConnectGoogle,
+  onDisconnectGoogle,
+  onUploadLocalLibretas,
+  onNotify,
+}) => {
+  const [invites, setInvites] = useState<CloudInviteDoc[]>([]);
+  const [members, setMembers] = useState<CloudMemberDoc[]>([]);
+  const [newEmail, setNewEmail] = useState('');
+  const [newName, setNewName] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const isAdmin = cloudStatus === 'connected' && cloudRole === 'admin';
+
+  useEffect(() => {
+    if (!isOpen || !isAdmin) {
+      setInvites([]);
+      setMembers([]);
+      return;
+    }
+    const unsubInvites = subscribeToInvites(
+      schoolId,
+      (list) => setInvites(list),
+      () => onNotify('error', 'No se pudo cargar la lista de invitaciones.')
+    );
+    const unsubMembers = subscribeToMembers(
+      schoolId,
+      (list) => setMembers(list),
+      () => onNotify('error', 'No se pudo cargar la lista de docentes autorizados.')
+    );
+    return () => {
+      unsubInvites();
+      unsubMembers();
+    };
+  }, [isOpen, isAdmin, schoolId, onNotify]);
+
+  if (!isOpen) return null;
+
+  const handleAddInvite = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cloudUid) return;
+    setSubmitting(true);
+    try {
+      await createTeacherInvite(schoolId, newEmail, newName, cloudUid);
+      setNewEmail('');
+      setNewName('');
+      onNotify(
+        'success',
+        'Correo autorizado. El docente podrá acceder al conectar esa cuenta de Google.'
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        err instanceof Error
+          ? err.message
+          : 'No se pudo autorizar el correo.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRevokeInvite = async (inviteId: string) => {
+    try {
+      await revokeTeacherInvite(schoolId, inviteId);
+      onNotify('info', 'Invitación revocada.');
+    } catch {
+      onNotify('error', 'No se pudo revocar la invitación.');
+    }
+  };
+
+  const handleToggleMember = async (member: CloudMemberDoc) => {
+    if (member.uid === cloudUid) return;
+    try {
+      await setMemberActive(schoolId, member.uid, !member.active);
+      onNotify(
+        'info',
+        member.active ? 'Acceso suspendido.' : 'Acceso reactivado.'
+      );
+    } catch {
+      onNotify('error', 'No se pudo actualizar el acceso del docente.');
+    }
+  };
+
+  return (
+    <div
+      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-[1px]"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="cloud-modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-slate-200 bg-white shadow-xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
+          <div>
+            <h2
+              id="cloud-modal-title"
+              className="text-base font-semibold text-slate-900"
+            >
+              Sincronización en la nube
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Guarda y actualiza las libretas en tiempo real entre dispositivos y docentes autorizados
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar sincronización en la nube"
+            className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* Body */}
+        <div className="flex-1 space-y-5 overflow-y-auto px-5 py-4">
+          {/* Connection Status Block */}
+          <section className="rounded-lg border border-slate-200 bg-slate-50/70 p-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-3">
+                {cloudStatus === 'connected' ? (
+                  <Cloud className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" aria-hidden="true" />
+                ) : (
+                  <CloudOff className="mt-0.5 h-5 w-5 shrink-0 text-slate-500" aria-hidden="true" />
+                )}
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">
+                    {cloudStatus === 'connected'
+                      ? 'Conectado y sincronizando'
+                      : cloudStatus === 'checking'
+                      ? 'Verificando acceso en la nube...'
+                      : cloudStatus === 'unauthorized'
+                      ? 'Cuenta sin autorización'
+                      : cloudStatus === 'error'
+                      ? 'No se pudo conectar'
+                      : 'Nube desconectada'}
+                  </p>
+                  {cloudEmail ? (
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      Cuenta Google: <strong className="font-medium text-slate-900">{cloudEmail}</strong>
+                      {cloudRole ? ` · ${cloudRole === 'admin' ? 'Administrador' : 'Docente autorizado'}` : ''}
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-xs text-slate-600">
+                      Mientras no conecte su cuenta de Google, los cambios se guardan solo en este navegador.
+                    </p>
+                  )}
+                  {cloudStatus === 'unauthorized' && (
+                    <p className="mt-1.5 text-xs text-amber-800">
+                      Pida a Dirección que autorice el correo <strong>{cloudEmail}</strong> en esta ventana desde la cuenta administradora.
+                    </p>
+                  )}
+                  {cloudError && (
+                    <p className="mt-1.5 text-xs text-red-700">{cloudError}</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {cloudStatus === 'disconnected' || cloudStatus === 'error' ? (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={onConnectGoogle}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#1E3A5F] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#162C49] disabled:opacity-60"
+                  >
+                    <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{busy ? 'Conectando...' : 'Conectar con Google'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={onDisconnectGoogle}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+                  >
+                    <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Desconectar</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {cloudStatus === 'connected' && localOnlyCount > 0 && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3">
+                <p className="text-xs text-slate-700">
+                  Se detectaron <strong>{localOnlyCount}</strong> libreta{localOnlyCount === 1 ? '' : 's'} guardada{localOnlyCount === 1 ? '' : 's'} solo en este navegador.
+                </p>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={onUploadLocalLibretas}
+                  className="inline-flex items-center gap-1.5 rounded-md bg-[#1E3A5F] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#162C49] disabled:opacity-60"
+                >
+                  <UploadCloud className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{busy ? 'Subiendo...' : 'Subir a la nube'}</span>
+                </button>
+              </div>
+            )}
+          </section>
+
+          {/* Admin: Authorize other teachers' Google accounts */}
+          {isAdmin && (
+            <>
+              <section className="space-y-3 border-t border-slate-200 pt-4">
+                <div>
+                  <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                    <UserPlus className="h-4 w-4 text-[#1E3A5F]" aria-hidden="true" />
+                    <span>Autorizar otro docente en la nube</span>
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Agregue el correo Google de un compañero para que pueda ver y actualizar las mismas libretas desde su dispositivo.
+                  </p>
+                </div>
+
+                <form
+                  onSubmit={handleAddInvite}
+                  className="grid grid-cols-1 gap-2.5 sm:grid-cols-12"
+                >
+                  <input
+                    type="text"
+                    required
+                    value={newName}
+                    onChange={(e) => setNewName(e.target.value)}
+                    placeholder="Ej. LIC. GUILMER VALENCIA MONTES"
+                    aria-label="Nombre completo del docente"
+                    className="rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 uppercase placeholder:normal-case placeholder:text-slate-400 focus:border-[#1E3A5F] focus:outline-none sm:col-span-5"
+                  />
+                  <input
+                    type="email"
+                    required
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="correo@gmail.com"
+                    aria-label="Correo Google del docente"
+                    className="rounded-md border border-slate-300 px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#1E3A5F] focus:outline-none sm:col-span-5"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="rounded-md bg-[#1E3A5F] px-3 py-2 text-xs font-medium text-white hover:bg-[#162C49] disabled:opacity-60 sm:col-span-2"
+                  >
+                    {submitting ? '...' : 'Autorizar'}
+                  </button>
+                </form>
+              </section>
+
+              {/* Members list */}
+              <section className="space-y-2 border-t border-slate-200 pt-4">
+                <h3 className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
+                  <UserCheck className="h-4 w-4 text-slate-600" aria-hidden="true" />
+                  <span>Cuentas con acceso ({members.length})</span>
+                </h3>
+                {members.length === 0 ? (
+                  <p className="text-xs text-slate-500">Sin cuentas registradas.</p>
+                ) : (
+                  <ul className="divide-y divide-slate-200 rounded-md border border-slate-200">
+                    {members.map((mem) => (
+                      <li
+                        key={mem.uid}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-slate-900">
+                            {mem.fullName}
+                          </p>
+                          <p className="truncate text-slate-500">
+                            {mem.email} · {mem.role === 'admin' ? 'Administrador' : 'Docente'}
+                          </p>
+                        </div>
+                        {mem.uid !== cloudUid ? (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleMember(mem)}
+                            className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
+                              mem.active
+                                ? 'border-slate-300 text-slate-700 hover:border-red-200 hover:bg-red-50 hover:text-red-700'
+                                : 'border-emerald-300 text-emerald-800 hover:bg-emerald-50'
+                            }`}
+                          >
+                            {mem.active ? 'Suspender' : 'Reactivar'}
+                          </button>
+                        ) : (
+                          <span className="text-[11px] font-medium text-emerald-700">
+                            Cuenta actual
+                          </span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              {/* Invites list */}
+              {invites.length > 0 && (
+                <section className="space-y-2 border-t border-slate-200 pt-4">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Invitaciones enviadas ({invites.length})
+                  </h3>
+                  <ul className="divide-y divide-slate-200 rounded-md border border-slate-200">
+                    {invites.map((inv) => (
+                      <li
+                        key={inv.inviteId}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-semibold text-slate-900">
+                            {inv.fullName}
+                          </p>
+                          <p className="truncate text-slate-500">
+                            {inv.email} ·{' '}
+                            {inv.status === 'accepted'
+                              ? 'Aceptada'
+                              : inv.status === 'revoked'
+                              ? 'Revocada'
+                              : 'Pendiente'}
+                          </p>
+                        </div>
+                        {inv.status === 'pending' && (
+                          <button
+                            type="button"
+                            onClick={() => handleRevokeInvite(inv.inviteId)}
+                            className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                            <span>Revocar</span>
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-end border-t border-slate-200 bg-slate-50 px-5 py-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-md px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-200/70"
+          >
+            Cerrar
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

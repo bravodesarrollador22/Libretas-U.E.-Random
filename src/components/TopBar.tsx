@@ -1,15 +1,18 @@
 import React from 'react';
-import { LogOut, Printer } from 'lucide-react';
+import { Cloud, CloudOff, LogOut, Printer } from 'lucide-react';
+import { CloudStatus } from './CloudAccessModal';
 
 interface TopBarProps {
   mode?: 'portal' | 'sheet';
   teacherName: string;
   savedCount: number;
+  cloudStatus: CloudStatus;
   onGoToPortal: () => void;
   onFocusSheet: () => void;
   onOpenSaved: () => void;
   onOpenSchool: () => void;
   onOpenScale: () => void;
+  onOpenCloud: () => void;
   onPrint: () => void;
   onLogout: () => void;
 }
@@ -18,11 +21,13 @@ export const TopBar: React.FC<TopBarProps> = ({
   mode = 'sheet',
   teacherName,
   savedCount,
+  cloudStatus,
   onGoToPortal,
   onFocusSheet,
   onOpenSaved,
   onOpenSchool,
   onOpenScale,
+  onOpenCloud,
   onPrint,
   onLogout,
 }) => {
@@ -83,6 +88,20 @@ export const TopBar: React.FC<TopBarProps> = ({
             className="shrink-0 whitespace-nowrap border-b-2 border-transparent py-1 transition-colors hover:border-slate-300 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1E3A5F]"
           >
             Escala
+          </button>
+          <button
+            type="button"
+            onClick={onOpenCloud}
+            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 border-transparent py-1 transition-colors hover:border-slate-300 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#1E3A5F] ${
+              cloudStatus === 'connected' ? 'text-emerald-800' : ''
+            }`}
+          >
+            {cloudStatus === 'connected' ? (
+              <Cloud className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            ) : (
+              <CloudOff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span>Nube</span>
           </button>
         </nav>
 

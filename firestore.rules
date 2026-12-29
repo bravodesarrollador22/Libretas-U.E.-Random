@@ -1,0 +1,538 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Primitives & Identity Helpers
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSchoolId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email is string;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email.lower() == 'sec.jhon26@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isSchoolMember(schoolId) {
+      return isVerified() &&
+        exists(/databases/$(database)/documents/schools/$(schoolId)/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/schools/$(schoolId)/members/$(request.auth.uid)).data.active == true;
+    }
+
+    // -------------------------------------------------------------------------
+    // Strict Blueprint Validation Helpers (No resource / diff() calls)
+    // -------------------------------------------------------------------------
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidEmbeddedSchool(s) {
+      return s is map &&
+        s.keys().hasAll([
+          'unidadEducativa',
+          'distritoEducativo',
+          'turno',
+          'departamento',
+          'dependencia',
+          'gestion',
+          'nombreMaestro',
+          'nombreDirector'
+        ]) &&
+        s.keys().hasOnly([
+          'unidadEducativa',
+          'distritoEducativo',
+          'turno',
+          'departamento',
+          'dependencia',
+          'gestion',
+          'nombreMaestro',
+          'nombreDirector'
+        ]) &&
+        isValidString(s.unidadEducativa, 3, 160) &&
+        isValidString(s.distritoEducativo, 1, 120) &&
+        isValidString(s.turno, 1, 80) &&
+        isValidString(s.departamento, 1, 60) &&
+        isValidString(s.dependencia, 1, 60) &&
+        isValidString(s.gestion, 4, 4) &&
+        s.gestion.matches('^[0-9]{4}$') &&
+        isValidString(s.nombreMaestro, 0, 160) &&
+        isValidString(s.nombreDirector, 0, 160);
+    }
+
+    function isValidStudent(st) {
+      return st is map &&
+        st.keys().hasAll(['codigoRude', 'apellidosNombres', 'anioEscolaridad']) &&
+        st.keys().hasOnly(['codigoRude', 'apellidosNombres', 'anioEscolaridad']) &&
+        isValidString(st.codigoRude, 1, 40) &&
+        isValidString(st.apellidosNombres, 1, 160) &&
+        isValidString(st.anioEscolaridad, 1, 80);
+    }
+
+    function isValidGradesMap(g) {
+      return g is map &&
+        g.size() <= 16 &&
+        g.keys().hasOnly([
+          'comunicacion-lenguajes',
+          'lengua-extranjera',
+          'ciencias-sociales',
+          'ciencias-sociales-geografia',
+          'ciencias-sociales-historia',
+          'educacion-fisica',
+          'educacion-musical',
+          'artes-plasticas',
+          'matematicas',
+          'tecnica-tecnologica-general',
+          'tecnica-tecnologica',
+          'biologia',
+          'fisica',
+          'quimica',
+          'cosmovisiones-filosofia',
+          'valores-religiones'
+        ]);
+    }
+
+    function isValidSchool(data, schoolId) {
+      return data.keys().hasAll([
+          'schoolId',
+          'ownerUid',
+          'unidadEducativa',
+          'distritoEducativo',
+          'turno',
+          'departamento',
+          'dependencia',
+          'gestion',
+          'nombreDirector',
+          'actualizadoPor',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'schoolId',
+          'ownerUid',
+          'unidadEducativa',
+          'distritoEducativo',
+          'turno',
+          'departamento',
+          'dependencia',
+          'gestion',
+          'nombreDirector',
+          'actualizadoPor',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.schoolId == schoolId &&
+        isValidSchoolId(data.schoolId) &&
+        isValidId(data.ownerUid) &&
+        isValidString(data.unidadEducativa, 3, 160) &&
+        isValidString(data.distritoEducativo, 1, 120) &&
+        isValidString(data.turno, 1, 80) &&
+        isValidString(data.departamento, 1, 60) &&
+        isValidString(data.dependencia, 1, 60) &&
+        isValidString(data.gestion, 4, 4) &&
+        data.gestion.matches('^[0-9]{4}$') &&
+        isValidString(data.nombreDirector, 0, 160) &&
+        isValidString(data.actualizadoPor, 1, 160) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolMember(data, schoolId, memberUid) {
+      return data.keys().hasAll([
+          'uid',
+          'schoolId',
+          'email',
+          'fullName',
+          'role',
+          'active',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'schoolId',
+          'email',
+          'fullName',
+          'role',
+          'active',
+          'joinedViaInviteId',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.uid == memberUid &&
+        isValidId(data.uid) &&
+        data.schoolId == schoolId &&
+        isValidSchoolId(data.schoolId) &&
+        isValidString(data.email, 3, 254) &&
+        data.email == data.email.lower() &&
+        isValidString(data.fullName, 2, 160) &&
+        data.role in ['admin', 'teacher'] &&
+        data.active is bool &&
+        (!('joinedViaInviteId' in data) || isValidId(data.joinedViaInviteId)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSchoolInvite(data, schoolId, inviteId) {
+      return data.keys().hasAll([
+          'inviteId',
+          'schoolId',
+          'email',
+          'fullName',
+          'role',
+          'status',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'inviteId',
+          'schoolId',
+          'email',
+          'fullName',
+          'role',
+          'status',
+          'createdByUid',
+          'acceptedByUid',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.inviteId == inviteId &&
+        isValidId(data.inviteId) &&
+        data.schoolId == schoolId &&
+        isValidSchoolId(data.schoolId) &&
+        isValidString(data.email, 3, 254) &&
+        data.email == data.email.lower() &&
+        isValidString(data.fullName, 2, 160) &&
+        data.role == 'teacher' &&
+        data.status in ['pending', 'accepted', 'revoked'] &&
+        isValidId(data.createdByUid) &&
+        (!('acceptedByUid' in data) || isValidId(data.acceptedByUid)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLibreta(data, schoolId, libretaId) {
+      return data.keys().hasAll([
+          'id',
+          'schoolId',
+          'ownerUid',
+          'school',
+          'student',
+          'grades',
+          'informePromocion',
+          'informePersonalizado',
+          'promedioGeneral',
+          'creadoPor',
+          'actualizadoPor',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id',
+          'schoolId',
+          'ownerUid',
+          'school',
+          'student',
+          'grades',
+          'informePromocion',
+          'informePersonalizado',
+          'promedioGeneral',
+          'creadoPor',
+          'actualizadoPor',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.id == libretaId &&
+        isValidId(data.id) &&
+        data.schoolId == schoolId &&
+        isValidSchoolId(data.schoolId) &&
+        isValidId(data.ownerUid) &&
+        isValidEmbeddedSchool(data.school) &&
+        isValidStudent(data.student) &&
+        isValidGradesMap(data.grades) &&
+        isValidString(data.informePromocion, 0, 600) &&
+        data.informePersonalizado is bool &&
+        data.promedioGeneral is number &&
+        data.promedioGeneral >= 0 &&
+        data.promedioGeneral <= 100 &&
+        isValidString(data.creadoPor, 1, 160) &&
+        isValidString(data.actualizadoPor, 1, 160) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /admins/{uid} (No client writes)
+    // -------------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isVerified() && isValidId(uid) && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection: /schools/{schoolId}
+    // -------------------------------------------------------------------------
+    match /schools/{schoolId} {
+      allow get: if isVerified() && isValidSchoolId(schoolId) && (
+        isAdmin() ||
+        isSchoolMember(schoolId)
+      );
+
+      allow list: if isVerified() && (
+        isAdmin() ||
+        existing().ownerUid == request.auth.uid
+      );
+
+      allow create: if isVerified() &&
+        isValidSchoolId(schoolId) &&
+        isValidSchool(incoming(), schoolId) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerified() &&
+        isValidSchoolId(schoolId) &&
+        isValidSchool(incoming(), schoolId) &&
+        incoming().schoolId == existing().schoolId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'unidadEducativa',
+              'distritoEducativo',
+              'turno',
+              'departamento',
+              'dependencia',
+              'gestion',
+              'nombreDirector',
+              'actualizadoPor',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /schools/{schoolId}/members/{memberUid} (PII isolated)
+      // -----------------------------------------------------------------------
+      match /members/{memberUid} {
+        allow get: if isVerified() && isValidSchoolId(schoolId) && isValidId(memberUid) && (
+          isAdmin() ||
+          request.auth.uid == memberUid
+        );
+
+        allow list: if isVerified() && (
+          isAdmin() ||
+          existing().uid == request.auth.uid
+        );
+
+        allow create: if isVerified() &&
+          isValidSchoolId(schoolId) &&
+          isValidId(memberUid) &&
+          isValidSchoolMember(incoming(), schoolId, memberUid) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          (
+            // Tier 1: Bootstrapped / database admin
+            isAdmin() ||
+            // Tier 2: Verified invited teacher atomically accepting pending invite
+            (
+              incoming().uid == request.auth.uid &&
+              incoming().email == request.auth.token.email.lower() &&
+              incoming().role == 'teacher' &&
+              incoming().active == true &&
+              ('joinedViaInviteId' in incoming()) &&
+              exists(/databases/$(database)/documents/schools/$(schoolId)/invites/$(incoming().joinedViaInviteId)) &&
+              get(/databases/$(database)/documents/schools/$(schoolId)/invites/$(incoming().joinedViaInviteId)).data.status == 'pending' &&
+              get(/databases/$(database)/documents/schools/$(schoolId)/invites/$(incoming().joinedViaInviteId)).data.email == request.auth.token.email.lower() &&
+              getAfter(/databases/$(database)/documents/schools/$(schoolId)/invites/$(incoming().joinedViaInviteId)).data.status == 'accepted' &&
+              getAfter(/databases/$(database)/documents/schools/$(schoolId)/invites/$(incoming().joinedViaInviteId)).data.acceptedByUid == request.auth.uid
+            )
+          );
+
+        allow update: if isVerified() &&
+          isValidSchoolId(schoolId) &&
+          isValidId(memberUid) &&
+          isValidSchoolMember(incoming(), schoolId, memberUid) &&
+          incoming().uid == existing().uid &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().email == existing().email &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              isAdmin() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'role', 'active', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerified() && isValidSchoolId(schoolId) && isValidId(memberUid) && isAdmin() && memberUid != request.auth.uid;
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /schools/{schoolId}/invites/{inviteId} (PII isolated)
+      // -----------------------------------------------------------------------
+      match /invites/{inviteId} {
+        allow get: if isVerified() && isValidSchoolId(schoolId) && isValidId(inviteId) && (
+          isAdmin() ||
+          existing().email == request.auth.token.email.lower()
+        );
+
+        allow list: if isVerified() && (
+          isAdmin() ||
+          existing().email == request.auth.token.email.lower()
+        );
+
+        allow create: if isVerified() &&
+          isValidSchoolId(schoolId) &&
+          isValidId(inviteId) &&
+          isValidSchoolInvite(incoming(), schoolId, inviteId) &&
+          incoming().createdByUid == request.auth.uid &&
+          incoming().status == 'pending' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          isAdmin() &&
+          exists(/databases/$(database)/documents/schools/$(schoolId));
+
+        allow update: if isVerified() &&
+          isValidSchoolId(schoolId) &&
+          isValidId(inviteId) &&
+          isValidSchoolInvite(incoming(), schoolId, inviteId) &&
+          incoming().inviteId == existing().inviteId &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().email == existing().email &&
+          incoming().createdByUid == existing().createdByUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              isAdmin() &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'status', 'updatedAt'])
+            ) ||
+            (
+              existing().status == 'pending' &&
+              existing().email == request.auth.token.email.lower() &&
+              incoming().status == 'accepted' &&
+              incoming().acceptedByUid == request.auth.uid &&
+              incoming().fullName == existing().fullName &&
+              incoming().role == existing().role &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'acceptedByUid', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerified() && isValidSchoolId(schoolId) && isValidId(inviteId) && isAdmin();
+      }
+
+      // -----------------------------------------------------------------------
+      // Subcollection: /schools/{schoolId}/libretas/{libretaId}
+      // Shared read/write across authorized teachers of this Unidad Educativa
+      // -----------------------------------------------------------------------
+      match /libretas/{libretaId} {
+        allow get: if isVerified() && isValidSchoolId(schoolId) && isValidId(libretaId) && (
+          isAdmin() ||
+          isSchoolMember(schoolId)
+        );
+
+        allow list: if isVerified() && (
+          isAdmin() ||
+          isSchoolMember(schoolId)
+        );
+
+        allow create: if isVerified() &&
+          isValidSchoolId(schoolId) &&
+          isValidId(libretaId) &&
+          isValidLibreta(incoming(), schoolId, libretaId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/schools/$(schoolId)) &&
+          (
+            isAdmin() ||
+            isSchoolMember(schoolId)
+          );
+
+        allow update: if isVerified() &&
+          isValidSchoolId(schoolId) &&
+          isValidId(libretaId) &&
+          isValidLibreta(incoming(), schoolId, libretaId) &&
+          incoming().id == existing().id &&
+          incoming().schoolId == existing().schoolId &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            (
+              (isAdmin() || existing().ownerUid == request.auth.uid) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'school',
+                'student',
+                'grades',
+                'informePromocion',
+                'informePersonalizado',
+                'promedioGeneral',
+                'creadoPor',
+                'actualizadoPor',
+                'updatedAt'
+              ])
+            ) ||
+            (
+              isSchoolMember(schoolId) &&
+              incoming().creadoPor == existing().creadoPor &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'school',
+                'student',
+                'grades',
+                'informePromocion',
+                'informePersonalizado',
+                'promedioGeneral',
+                'actualizadoPor',
+                'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isVerified() &&
+          isValidSchoolId(schoolId) &&
+          isValidId(libretaId) &&
+          (
+            isAdmin() ||
+            isSchoolMember(schoolId)
+          );
+      }
+    }
+  }
+}

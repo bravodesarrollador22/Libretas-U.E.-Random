@@ -3,6 +3,8 @@ import {
   ArrowRight,
   Building2,
   Calendar,
+  Cloud,
+  CloudOff,
   PencilLine,
 } from 'lucide-react';
 import {
@@ -16,6 +18,7 @@ import {
   SchoolInfo,
   TeacherSession,
 } from '../types/libreta';
+import { CloudStatus } from './CloudAccessModal';
 
 interface TeacherPortalProps {
   teacher: TeacherSession;
@@ -23,10 +26,16 @@ interface TeacherPortalProps {
   selectedSchool: SchoolInfo;
   selectedGestion: string;
   savedRecords: LibretaRecord[];
+  cloudStatus: CloudStatus;
+  cloudEmail: string | null;
+  localOnlyCount: number;
+  cloudBusy: boolean;
   onSelectSchool: (unidadEducativa: string) => void;
   onSelectGestion: (gestion: string) => void;
   onEditSchool: () => void;
   onSelectCourse: (grado: GradoName) => void;
+  onOpenCloud: () => void;
+  onConnectGoogle: () => void;
 }
 
 export const TeacherPortal: React.FC<TeacherPortalProps> = ({
@@ -35,10 +44,16 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   selectedSchool,
   selectedGestion,
   savedRecords,
+  cloudStatus,
+  cloudEmail,
+  localOnlyCount,
+  cloudBusy,
   onSelectSchool,
   onSelectGestion,
   onEditSchool,
   onSelectCourse,
+  onOpenCloud,
+  onConnectGoogle,
 }) => {
   const gestionChoices = Array.from(
     new Set([selectedGestion, ...GESTION_OPTIONS])
@@ -57,7 +72,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
   return (
     <main className="mx-auto max-w-[1120px] px-4 py-7 sm:px-6 sm:py-10">
       {/* Greeting */}
-      <section className="mb-8 border-b border-slate-300/80 pb-6">
+      <section className="mb-6 border-b border-slate-300/80 pb-6">
         <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[#1E3A5F]">
           Portal Docente
         </p>
@@ -67,6 +82,69 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({
         <p className="mt-1.5 text-sm text-slate-600">
           Seleccione la Unidad Educativa, la gestión escolar y el curso para abrir la libreta correspondiente.
         </p>
+      </section>
+
+      {/* Cloud Sync Banner */}
+      <section
+        aria-label="Estado de sincronización en la nube"
+        className={`mb-6 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 text-sm ${
+          cloudStatus === 'connected'
+            ? 'border-emerald-200 bg-emerald-50/70 text-emerald-950'
+            : cloudStatus === 'unauthorized'
+            ? 'border-amber-200 bg-amber-50 text-amber-950'
+            : 'border-slate-300 bg-white text-slate-800'
+        }`}
+      >
+        <div className="flex items-center gap-2.5">
+          {cloudStatus === 'connected' ? (
+            <Cloud className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+          ) : (
+            <CloudOff className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+          )}
+          <span className="text-xs sm:text-sm">
+            {cloudStatus === 'connected' ? (
+              <>
+                Base de datos sincronizada en la nube
+                {cloudEmail ? ` (${cloudEmail})` : ''}
+                {localOnlyCount > 0
+                  ? ` · ${localOnlyCount} libreta(s) local(es) por subir`
+                  : ''}
+              </>
+            ) : cloudStatus === 'checking' ? (
+              'Verificando acceso a la base de datos en la nube...'
+            ) : cloudStatus === 'unauthorized' ? (
+              <>
+                La cuenta <strong>{cloudEmail}</strong> aún no está autorizada por Dirección para acceder a la nube.
+              </>
+            ) : (
+              'Conecte su cuenta de Google para guardar y sincronizar sus libretas en todos sus dispositivos.'
+            )}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {cloudStatus === 'disconnected' || cloudStatus === 'error' ? (
+            <button
+              type="button"
+              disabled={cloudBusy}
+              onClick={onConnectGoogle}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#1E3A5F] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#162C49] disabled:opacity-60"
+            >
+              <Cloud className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{cloudBusy ? 'Conectando...' : 'Conectar nube (Google)'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenCloud}
+              className="rounded-md border border-current/20 bg-white/80 px-3 py-1.5 text-xs font-medium transition-colors hover:bg-white"
+            >
+              {localOnlyCount > 0 && cloudStatus === 'connected'
+                ? 'Subir libretas locales'
+                : 'Administrar nube'}
+            </button>
+          )}
+        </div>
       </section>
 
       {/* Step 1: Unidad Educativa & Gestión */}
