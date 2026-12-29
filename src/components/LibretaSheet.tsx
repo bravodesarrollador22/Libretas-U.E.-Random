@@ -104,7 +104,7 @@ export const LibretaSheet: React.FC<LibretaSheetProps> = ({
       ),
     [student.anioEscolaridad, selectedGrade]
   );
-  const courseParallelOptions = useMemo(
+  const courseOptions = useMemo(
     () => getCourseOptionsForGrade(selectedGrade),
     [selectedGrade]
   );
@@ -575,7 +575,7 @@ export const LibretaSheet: React.FC<LibretaSheetProps> = ({
               }`}
             >
               <option value="">Seleccionar curso...</option>
-              {courseParallelOptions.map((opt) => (
+              {courseOptions.map((opt) => (
                 <option key={opt} value={opt}>
                   {opt}
                 </option>

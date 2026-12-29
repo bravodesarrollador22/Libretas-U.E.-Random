@@ -52,6 +52,11 @@ export function generateSaltHex(): string {
 }
 
 export async function hashPassword(password: string, saltHex: string): Promise<string> {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error(
+      'El inicio de sesión requiere una conexión segura (HTTPS) o localhost.'
+    );
+  }
   const enc = new TextEncoder();
   const keyMaterial = await globalThis.crypto.subtle.importKey(
     'raw',

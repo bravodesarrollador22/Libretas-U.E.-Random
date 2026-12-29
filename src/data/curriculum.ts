@@ -29,8 +29,6 @@ export const GRADOS = [
   'SEXTO',
 ] as const;
 
-export const PARALELOS = ['A', 'B', 'C'] as const;
-
 export const GESTION_OPTIONS: string[] = ['2024', '2025', '2026', '2027', '2028'];
 
 export interface CourseCatalogItem {

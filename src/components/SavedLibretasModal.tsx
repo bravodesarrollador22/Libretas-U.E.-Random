@@ -44,7 +44,7 @@ export const SavedLibretasModal: React.FC<SavedLibretasModalProps> = ({
   onImportJson,
 }) => {
   const [query, setQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'promovido' | 'retenido'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'promovido' | 'reprobado'>('all');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -130,7 +130,7 @@ export const SavedLibretasModal: React.FC<SavedLibretasModalProps> = ({
               [
                 { key: 'all', label: 'Todas' },
                 { key: 'promovido', label: 'Promovidos' },
-                { key: 'retenido', label: 'Reprobados' },
+                { key: 'reprobado', label: 'Reprobados' },
               ] as const
             ).map((tab) => (
               <button

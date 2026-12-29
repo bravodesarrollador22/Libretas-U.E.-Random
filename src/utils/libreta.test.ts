@@ -18,6 +18,7 @@ import {
   validateLoginInput,
   verifyPassword,
 } from './auth';
+import { parseImportedLibretas } from './storage';
 import {
   calcularPromedioGeneral,
   calcularPromedioMateria,
@@ -301,6 +302,30 @@ test('DIRECTORY_TEACHERS contains Profjhon and Profguilmer with valid salted PBK
   assert.equal(guilmer.salt.length, 32);
   assert.equal(guilmer.passwordHash.length, 64);
 });
+
+test('parseImportedLibretas skips malformed records and strips legacy parallel suffixes', () => {
+  const raw = JSON.stringify([
+    null,
+    { id: 'bad-no-student' },
+    {
+      id: 'good-1',
+      student: {
+        codigoRude: '123456',
+        apellidosNombres: 'PÉREZ JUAN',
+        anioEscolaridad: 'TERCERO DE SECUNDARIA "B"',
+      },
+      grades: { matematicas: { t1: 70, t2: 75, t3: 80 } },
+    },
+  ]);
+  const parsed = parseImportedLibretas(raw);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].student.anioEscolaridad, 'TERCERO DE SECUNDARIA');
+  assert.equal(
+    parsed[0].school.nombreDirector,
+    'LIC. JHON HILTON SEJAS BRAVO'
+  );
+});
+
 
 
 

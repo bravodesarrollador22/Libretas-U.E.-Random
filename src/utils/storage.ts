@@ -4,6 +4,93 @@ import { LibretaRecord, SchoolInfo } from '../types/libreta';
 
 const LIBRETAS_KEY = 'libreta_escolar_records_v2';
 const SCHOOL_KEY = 'libreta_escolar_school_v1';
+const SCHOOLS_LIST_KEY = 'libreta_escolar_schools_list_v1';
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizeCourseLabel(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+"[ABC]"$/i, '').trim();
+}
+
+function normalizeDirectorName(value: unknown): string {
+  if (typeof value !== 'string') return DEFAULT_SCHOOL_INFO.nombreDirector;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.toUpperCase() === 'JHON HILTON SEJAS BRAVO') {
+    return DEFAULT_SCHOOL_INFO.nombreDirector;
+  }
+  return trimmed;
+}
+
+function normalizeSchool(raw: unknown, fallback: SchoolInfo): SchoolInfo {
+  if (!isPlainObject(raw)) {
+    return { ...fallback };
+  }
+  const merged: SchoolInfo = {
+    unidadEducativa:
+      typeof raw.unidadEducativa === 'string' && raw.unidadEducativa.trim()
+        ? raw.unidadEducativa
+        : fallback.unidadEducativa,
+    distritoEducativo:
+      typeof raw.distritoEducativo === 'string'
+        ? raw.distritoEducativo
+        : fallback.distritoEducativo,
+    turno: typeof raw.turno === 'string' ? raw.turno : fallback.turno,
+    departamento:
+      typeof raw.departamento === 'string'
+        ? raw.departamento
+        : fallback.departamento,
+    dependencia:
+      typeof raw.dependencia === 'string'
+        ? raw.dependencia
+        : fallback.dependencia,
+    gestion: typeof raw.gestion === 'string' ? raw.gestion : fallback.gestion,
+    nombreMaestro:
+      typeof raw.nombreMaestro === 'string'
+        ? raw.nombreMaestro
+        : fallback.nombreMaestro,
+    nombreDirector: normalizeDirectorName(raw.nombreDirector),
+  };
+  return merged;
+}
+
+function normalizeRecord(raw: unknown): LibretaRecord | null {
+  if (!isPlainObject(raw)) return null;
+  if (typeof raw.id !== 'string' || !raw.id.trim()) return null;
+  if (!isPlainObject(raw.student)) return null;
+  if (typeof raw.student.apellidosNombres !== 'string') return null;
+  if (!isPlainObject(raw.grades)) return null;
+
+  const baseSchool = DIRECTORY_SCHOOLS[0] ?? DEFAULT_SCHOOL_INFO;
+  return {
+    id: raw.id,
+    school: normalizeSchool(raw.school, baseSchool),
+    student: {
+      codigoRude:
+        typeof raw.student.codigoRude === 'string' ? raw.student.codigoRude : '',
+      apellidosNombres: raw.student.apellidosNombres,
+      anioEscolaridad: normalizeCourseLabel(raw.student.anioEscolaridad),
+    },
+    grades: raw.grades as LibretaRecord['grades'],
+    informePromocion:
+      typeof raw.informePromocion === 'string' ? raw.informePromocion : '',
+    informePersonalizado: Boolean(raw.informePersonalizado),
+    promedioGeneral:
+      typeof raw.promedioGeneral === 'number' &&
+      Number.isFinite(raw.promedioGeneral)
+        ? raw.promedioGeneral
+        : 0,
+    updatedAt:
+      typeof raw.updatedAt === 'string' && raw.updatedAt
+        ? raw.updatedAt
+        : new Date().toISOString(),
+    creadoPor: typeof raw.creadoPor === 'string' ? raw.creadoPor : undefined,
+    actualizadoPor:
+      typeof raw.actualizadoPor === 'string' ? raw.actualizadoPor : undefined,
+  };
+}
 
 export function loadSavedLibretas(): LibretaRecord[] {
   try {
@@ -12,19 +99,13 @@ export function loadSavedLibretas(): LibretaRecord[] {
       localStorage.setItem(LIBRETAS_KEY, JSON.stringify(SEED_LIBRETAS));
       return SEED_LIBRETAS;
     }
-    const parsed = JSON.parse(raw);
+    const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) {
       return SEED_LIBRETAS;
     }
-    return (parsed as LibretaRecord[]).map((rec) => ({
-      ...rec,
-      student: {
-        ...rec.student,
-        anioEscolaridad: rec.student.anioEscolaridad
-          .replace(/\s+"[ABC]"$/i, '')
-          .trim(),
-      },
-    }));
+    return parsed
+      .map((item) => normalizeRecord(item))
+      .filter((rec): rec is LibretaRecord => rec !== null);
   } catch {
     return SEED_LIBRETAS;
   }
@@ -45,22 +126,12 @@ export function loadSchoolInfo(): SchoolInfo {
     if (!raw) {
       return { ...baseSchool };
     }
-    const parsed = JSON.parse(raw);
-    const merged = { ...baseSchool, ...parsed };
-    if (
-      !merged.nombreDirector ||
-      !merged.nombreDirector.trim() ||
-      merged.nombreDirector.trim().toUpperCase() === 'JHON HILTON SEJAS BRAVO'
-    ) {
-      merged.nombreDirector = DEFAULT_SCHOOL_INFO.nombreDirector;
-    }
-    return merged;
+    const parsed: unknown = JSON.parse(raw);
+    return normalizeSchool(parsed, baseSchool);
   } catch {
     return { ...baseSchool };
   }
 }
-
-const SCHOOLS_LIST_KEY = 'libreta_escolar_schools_list_v1';
 
 export function loadSchoolsList(): SchoolInfo[] {
   const directoryMap = new Map<string, SchoolInfo>();
@@ -70,29 +141,20 @@ export function loadSchoolsList(): SchoolInfo[] {
   try {
     const raw = localStorage.getItem(SCHOOLS_LIST_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw);
+      const parsed: unknown = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         for (const item of parsed) {
           if (
-            item &&
-            typeof item === 'object' &&
+            isPlainObject(item) &&
             typeof item.unidadEducativa === 'string' &&
             item.unidadEducativa.trim() !== ''
           ) {
             const key = item.unidadEducativa.trim().toUpperCase();
             if (directoryMap.has(key)) {
-              const merged: SchoolInfo = {
-                ...directoryMap.get(key)!,
-                ...item,
-              };
-              if (
-                !merged.nombreDirector ||
-                !merged.nombreDirector.trim() ||
-                merged.nombreDirector.trim().toUpperCase() === 'JHON HILTON SEJAS BRAVO'
-              ) {
-                merged.nombreDirector = DEFAULT_SCHOOL_INFO.nombreDirector;
-              }
-              directoryMap.set(key, merged);
+              directoryMap.set(
+                key,
+                normalizeSchool(item, directoryMap.get(key)!)
+              );
             }
           }
         }
@@ -135,18 +197,11 @@ export function exportLibretasJson(records: LibretaRecord[]): void {
 }
 
 export function parseImportedLibretas(jsonText: string): LibretaRecord[] {
-  const parsed = JSON.parse(jsonText);
+  const parsed: unknown = JSON.parse(jsonText);
   if (!Array.isArray(parsed)) {
     throw new Error('El archivo debe contener una lista de libretas.');
   }
-  return parsed.filter(
-    (item): item is LibretaRecord =>
-      item &&
-      typeof item === 'object' &&
-      typeof item.id === 'string' &&
-      item.student &&
-      typeof item.student.apellidosNombres === 'string' &&
-      item.grades &&
-      typeof item.grades === 'object'
-  );
+  return parsed
+    .map((item) => normalizeRecord(item))
+    .filter((rec): rec is LibretaRecord => rec !== null);
 }
